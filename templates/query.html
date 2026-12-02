@@ -172,7 +172,20 @@
   </div>
 
   <script>
-    let statusPollInterval = null;
+    let pollTimer;
+    let activeRequest;
+
+    window.addEventListener('pagehide', () => {
+      activeRequest?.abort();
+      clearTimeout(pollTimer);
+      activeRequest = null;
+    });
+
+    window.addEventListener('pageshow', () => {
+      if (activeRequest) return;
+      document.getElementById('submit-btn').disabled = false;
+      document.getElementById('progress-section').style.display = 'none';
+    });
 
     function validateForm() {
       if (!document.querySelector('[name="area"]:checked')) {
@@ -220,13 +233,13 @@
       setProgressBar(0, 0);
     }
 
-    async function pollStatus(jobId) {
+    async function pollStatus(jobId, signal) {
       try {
-        const response = await fetch(`/fetch-status/${jobId}`);
+        const response = await fetch(`/fetch-status/${jobId}`, { signal });
         const data = await response.json();
 
+        if (signal.aborted) return;
         if (!data.ok) {
-          clearInterval(statusPollInterval);
           showError(data.error || 'Не удалось получить статус загрузки');
           document.getElementById('submit-btn').disabled = false;
           return;
@@ -237,19 +250,20 @@
         appendLog(data.logs || []);
 
         if (data.status === 'done') {
-          clearInterval(statusPollInterval);
           setProgressBar(1, 1);
           setProgressStatus('Готово! Переход на канбан…');
           window.location.href = '/kanban';
+          return;
         }
 
         if (data.status === 'error') {
-          clearInterval(statusPollInterval);
           showError(data.error || 'Ошибка загрузки задач');
           document.getElementById('submit-btn').disabled = false;
+          return;
         }
+        pollTimer = setTimeout(() => pollStatus(jobId, signal), 1200);
       } catch (error) {
-        clearInterval(statusPollInterval);
+        if (signal.aborted) return;
         showError(`Ошибка при проверке статуса: ${error}`);
         document.getElementById('submit-btn').disabled = false;
       }
@@ -263,7 +277,12 @@
       }
 
       const submitBtn = document.getElementById('submit-btn');
+      if (submitBtn.disabled) return false;
+      activeRequest = new AbortController();
+      const { signal } = activeRequest;
       submitBtn.disabled = true;
+      appendLog([]);
+      setProgressBar(0, 0);
       showProgress();
       setProgressStatus('Запускаем загрузку задач…');
 
@@ -273,22 +292,21 @@
       try {
         const response = await fetch('/start-fetch', {
           method: 'POST',
+          signal,
           body: formData
         });
 
         const data = await response.json();
+        if (signal.aborted) return false;
         if (!response.ok || !data.ok) {
           submitBtn.disabled = false;
           showError(data.error || 'Не удалось запустить загрузку');
           return false;
         }
 
-        if (statusPollInterval) {
-          clearInterval(statusPollInterval);
-        }
-        await pollStatus(data.job_id);
-        statusPollInterval = setInterval(() => pollStatus(data.job_id), 1200);
+        await pollStatus(data.job_id, signal);
       } catch (error) {
+        if (signal.aborted) return false;
         submitBtn.disabled = false;
         showError(`Ошибка запуска загрузки: ${error}`);
       }
