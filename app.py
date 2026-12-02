@@ -51,6 +51,12 @@ app = Flask(
     template_folder=str(RESOURCE_APP_DIR / "templates"),
     static_folder=str(RESOURCE_APP_DIR / "static"),
 )
+@app.template_filter('estimate')
+def format_estimate(value):
+    formatted = f"{value:.3f}".rstrip('0').rstrip('.')
+    return ('0' if formatted == '-0' else formatted).replace('.', ',')
+
+
 tasks = []
 label_to_match = None
 selected_areas = [DEFAULT_AREA]
@@ -453,7 +459,7 @@ def mismatch_report():
     # Стабильная сортировка: сначала по убыванию оценки, потом по номеру.
     mismatched.sort(key=lambda t: (-(t.get('estimation') or 0), str(t.get('number') or '')))
 
-    total_estimation = round(sum((t.get('estimation') or 0) for t in mismatched), 1)
+    total_estimation = sum((t.get('estimation') or 0) for t in mismatched)
 
     # Прирост часов по источникам родительских задач.
     # Если бы у задачи стояли источники её родителей, каждый из них «получил» бы
@@ -487,9 +493,6 @@ def mismatch_report():
         hours_by_parent_funding.values(),
         key=lambda x: (-x['hours'], x['code']),
     )
-    for entry in increases:
-        entry['hours'] = round(entry['hours'], 1)
-
     with projects_loading_lock:
         loading = projects_loading
 

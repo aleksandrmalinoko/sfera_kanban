@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kanban Board</title>
+  <title>Сфера · Доска задач</title>
   <style>
     :root {
       --bg-color: #f0f0f5;
@@ -138,12 +138,10 @@
     .board-container { overflow-x: auto; overflow-y: hidden; padding-bottom: 0; box-sizing: border-box; flex: 1; min-height: 0; }
     .board-content { display: flex; flex-direction: column; min-width: 100%; height: 100%; min-height: 0; gap: 10px; }
     /* Доска всегда занимает всю ширину, при переполнении — горизонтальный скролл */
-    .kanban-board { display: flex; gap: 8px; padding-right: 20px; box-sizing: border-box; flex: 1; min-height: 0; align-items: stretch; min-width: 100%; width: max-content; }
+    .kanban-board { display: flex; gap: 8px; padding-right: 20px; box-sizing: border-box; flex: 1; min-height: 0; align-items: stretch; min-width: 100%; }
 
-    /* Заполненная колонка — фиксированная ширина, все одинаковые */
-    .column { display: flex; flex-direction: column; border: 1px solid var(--column-border); background-color: var(--column-bg); box-sizing: border-box; border-radius: var(--radius-xl); box-shadow: var(--card-shadow); min-height: 0; width: 480px; }
-    /* Пустая колонка — минимум помещает заголовок, при наличии места растягивается поровну */
-    .column.column-empty { flex: 1 1 auto; min-width: 140px; max-width: 320px; opacity: 0.6; }
+    .column { display: flex; flex-direction: column; border: 1px solid var(--column-border); background-color: var(--column-bg); box-sizing: border-box; border-radius: var(--radius-xl); box-shadow: var(--card-shadow); min-height: 0; }
+    .column.column-empty { opacity: 0.6; }
     .column-header { padding: 10px; background-color: var(--column-header-bg); box-sizing: border-box; border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
     .column-header .column-sum { font-weight: bold; margin-bottom: 5px; font-size: 13px; }
     .column-header .column-title { font-size: 15px; font-weight: bold; }
@@ -175,27 +173,29 @@
     .funding-list { margin: 0; padding-left: 18px; }
     .funding-list li { margin: 0; }
   </style>
+  <link rel="stylesheet" href="{{ url_for('static', filename='kanban.css') }}">
 </head>
-<body>
-  {% macro task_card(task, board_type) -%}
+<body data-theme="compact">
+  {% macro task_card(task) -%}
   <div class="task">
     <div>
       <strong>Номер:</strong>
       <a href="{{ sfera_base_url }}/tasks/area/{{ task.area }}/task/{{ task.number }}" target="_blank" rel="noopener noreferrer">{{ task.number }}</a>
     </div>
-    <div><strong>Команда:</strong> {{ task.area }}</div>
-    <div><strong>Название:</strong> <span class="task-name" title="{{ task.name }}">{{ task.name }}</span></div>
+    <h3 class="task-name">{{ task.name }}</h3>
     {% if task.description | trim and task.description != ' ' %}
-      <div>
-        <button class="description-toggle" onclick="toggleDescription('{{ board_type }}', '{{ task.number }}')">Показать описание</button>
-        <div id="desc-{{ board_type }}-{{ task.number }}" class="description-content">
+      <div class="task-description">
+        <div class="description-content" data-collapsed>
           {{ task.description | safe | replace('<p>&nbsp;</p>', '') | replace('&nbsp;', '') | trim }}
         </div>
+        <button type="button" class="description-toggle" aria-expanded="false" hidden>Показать полностью</button>
       </div>
     {% endif %}
+    <div class="task-fields">
+    <div><strong>Срок:</strong> {{ task.date }}</div>
+    <div><strong>Оценка:</strong> {{ task.estimation | estimate }}</div>
     <div><strong>Системы:</strong> {{ task.systems | join(', ') if task.systems is iterable and task.systems is not string else task.systems }}</div>
-    <div><strong>Дата:</strong> {{ task.date }}</div>
-    <div><strong>Исполнитель:</strong> {{ task.assignee }}</div>
+    <div><strong>Команда:</strong> {{ task.area }}</div>
     {% set task_fundings = task.fundings if task.fundings is defined and task.fundings else [] %}
     {% if not task_fundings and (task.funding_code or task.funding_name) %}
       {% set task_fundings = [{'code': task.funding_code, 'name': task.funding_name}] %}
@@ -215,7 +215,6 @@
         {% endif %}
       </div>
     {% endif %}
-    <div><strong>Оценка:</strong> {{ task.estimation }}</div>
     {% if task.parents %}
       <div><strong>Родительские задачи:</strong>
         <ul class="parents-list">
@@ -228,7 +227,7 @@
               <a href="{{ sfera_base_url }}/tasks/area/{{ parent.area }}/task/{{ parent.number }}" target="_blank" rel="noopener noreferrer">{{ parent.number }}</a>{% if parent.name %} — {{ parent.name }}{% endif %}
               {% if parent_fundings %}
                 <div class="parent-funding">
-                  Проект:
+                  Источник финансирования родителя:
                   {% if parent_fundings|length == 1 %}
                     <span>{{ parent_fundings[0].code }}</span>{% if parent_fundings[0].name %} — {{ parent_fundings[0].name }}{% endif %}
                   {% else %}
@@ -247,21 +246,26 @@
     {% else %}
       <div class="funding-mismatch">Нет родительской задачи</div>
     {% endif %}
+    <div><strong>Исполнитель:</strong> {{ task.assignee }}</div>
     {% if task.label %}
       <div><strong>Метки:</strong> {{ task.label }}</div>
     {% endif %}
+    </div>
   </div>
   {%- endmacro %}
 
-  <button class="menu-button" onclick="toggleSidebar()">☰</button>
+  <header class="app-header">
+    <button type="button" class="menu-button" aria-controls="sidebar" aria-expanded="false" onclick="toggleSidebar()">Меню</button>
+    <span class="brand-mark" aria-hidden="true">С</span><strong>Сфера</strong><span> / Канбан</span>
+  </header>
 
-  <div class="sidebar" id="sidebar">
+  <nav class="sidebar" id="sidebar" aria-label="Группировка задач и отчёты">
     <div class="sidebar-columns">
       <div class="sidebar-column">
         <h3>Исполнители</h3>
         <ul>
           {% for assignee in grouped_tasks.keys() %}
-          <li onclick="showKanbanBoard('assignee', '{{ assignee }}'); toggleSidebar();">{{ assignee }}</li>
+          <li><button type="button" data-type="assignee" data-group="{{ assignee }}">{{ assignee }}</button></li>
           {% endfor %}
         </ul>
       </div>
@@ -269,7 +273,7 @@
         <h3>Системы</h3>
         <ul>
           {% for system in grouped_systems.keys() %}
-          <li onclick="showKanbanBoard('system', '{{ system }}'); toggleSidebar();">{{ system }}</li>
+          <li><button type="button" data-type="system" data-group="{{ system }}">{{ system }}</button></li>
           {% endfor %}
         </ul>
       </div>
@@ -277,22 +281,23 @@
         <h3>Проекты</h3>
         <ul>
           {% for funding in grouped_funding.keys() %}
-          <li onclick="showKanbanBoard('funding', '{{ funding }}'); toggleSidebar();">{{ funding }}</li>
+          <li><button type="button" data-type="funding" data-group="{{ funding }}">{{ funding }}</button></li>
           {% endfor %}
         </ul>
       </div>
     </div>
-  </div>
+    <a class="report-link" href="{{ url_for('mismatch_report') }}">Отчёт о расхождениях</a>
+  </nav>
 
   <div class="content">
+    <h1 class="page-title">Доска задач</h1>
     <div class="topbar">
-      <button class="theme-btn active" data-theme="glass" onclick="setTheme('glass')">Glass</button>
-      <button class="theme-btn" data-theme="compact" onclick="setTheme('compact')">Compact</button>
+      <button class="theme-btn" data-theme="glass" onclick="setTheme('glass')">Glass</button>
+      <button class="theme-btn active" data-theme="compact" onclick="setTheme('compact')">Compact</button>
       <button class="theme-btn" data-theme="night" onclick="setTheme('night')">Night</button>
       <button class="theme-btn" data-theme="contrast" onclick="setTheme('contrast')">Contrast</button>
       <button id="refresh-btn" class="refresh-btn" onclick="refreshTasks()">Обновить</button>
       <button id="exportBtn" class="refresh-btn">Сохранить</button>
-      <a class="refresh-btn" href="/mismatch-report" style="text-decoration:none; display:inline-flex; align-items:center;">Отчёт о расхождениях</a>
     </div>
 
     <div id="kanban-areas">
@@ -304,7 +309,7 @@
               <div class="board-content">
                 <div class="area-header">
                   <div class="group-title">{{ assignee }}</div>
-                  <div class="group-total">Сумма оценок: {{ tasks | sum(attribute='estimation') }}</div>
+                  <div class="group-total">Сумма оценок: {{ tasks | sum(attribute='estimation') | estimate }}</div>
                 </div>
                 <div class="kanban-board">
                 {% set statuses = ["Создано", "Анализ", "В очереди", "В работе", "В ожидании", "Выполнено", "Закрыто"] %}
@@ -312,12 +317,12 @@
                   {% set tasks_for_status = tasks | selectattr('status', 'equalto', status) | list %}
                   <div class="column{% if tasks_for_status|length == 0 %} column-empty{% endif %}">
                     <div class="column-header">
-                      <div class="column-sum">Сумма: {{ tasks_for_status | sum(attribute='estimation') }}</div>
-                      <div class="column-title">{{ status }}</div>
+                      <div class="column-sum">Сумма: {{ tasks_for_status | sum(attribute='estimation') | estimate }}</div>
+                      <div class="column-title">{{ status }} <span class="column-count">{{ tasks_for_status | length }}</span></div>
                     </div>
                     <div class="column-content">
                       {% for task in tasks_for_status %}
-                        {{ task_card(task, 'assignee') }}
+                        {{ task_card(task) }}
                       {% endfor %}
                     </div>
                   </div>
@@ -338,7 +343,7 @@
               <div class="board-content">
                 <div class="area-header">
                   <div class="group-title">{{ system }}</div>
-                  <div class="group-total">Сумма оценок: {{ tasks | sum(attribute='estimation') }}</div>
+                  <div class="group-total">Сумма оценок: {{ tasks | sum(attribute='estimation') | estimate }}</div>
                 </div>
                 <div class="kanban-board">
                 {% set statuses = ["Создано", "Анализ", "В очереди", "В работе", "В ожидании", "Выполнено", "Закрыто"] %}
@@ -346,12 +351,12 @@
                   {% set tasks_for_status = tasks | selectattr('status', 'equalto', status) | list %}
                   <div class="column{% if tasks_for_status|length == 0 %} column-empty{% endif %}">
                     <div class="column-header">
-                      <div class="column-sum">Сумма: {{ tasks_for_status | sum(attribute='estimation') }}</div>
-                      <div class="column-title">{{ status }}</div>
+                      <div class="column-sum">Сумма: {{ tasks_for_status | sum(attribute='estimation') | estimate }}</div>
+                      <div class="column-title">{{ status }} <span class="column-count">{{ tasks_for_status | length }}</span></div>
                     </div>
                     <div class="column-content">
                       {% for task in tasks_for_status %}
-                        {{ task_card(task, 'system') }}
+                        {{ task_card(task) }}
                       {% endfor %}
                     </div>
                   </div>
@@ -372,7 +377,7 @@
               <div class="board-content">
                 <div class="area-header">
                   <div class="group-title">{{ funding }}</div>
-                  <div class="group-total">Сумма оценок: {{ tasks | sum(attribute='estimation') }}</div>
+                  <div class="group-total">Сумма оценок: {{ tasks | sum(attribute='estimation') | estimate }}</div>
                 </div>
                 <div class="kanban-board">
                 {% set statuses = ["Создано", "Анализ", "В очереди", "В работе", "В ожидании", "Выполнено", "Закрыто"] %}
@@ -380,12 +385,12 @@
                   {% set tasks_for_status = tasks | selectattr('status', 'equalto', status) | list %}
                   <div class="column{% if tasks_for_status|length == 0 %} column-empty{% endif %}">
                     <div class="column-header">
-                      <div class="column-sum">Сумма: {{ tasks_for_status | sum(attribute='estimation') }}</div>
-                      <div class="column-title">{{ status }}</div>
+                      <div class="column-sum">Сумма: {{ tasks_for_status | sum(attribute='estimation') | estimate }}</div>
+                      <div class="column-title">{{ status }} <span class="column-count">{{ tasks_for_status | length }}</span></div>
                     </div>
                     <div class="column-content">
                       {% for task in tasks_for_status %}
-                        {{ task_card(task, 'funding') }}
+                        {{ task_card(task) }}
                       {% endfor %}
                     </div>
                   </div>
@@ -427,9 +432,53 @@
     </div>
   </div>
   <script>
-    function toggleSidebar() {
-      document.getElementById('sidebar').classList.toggle('open');
+    const sidebar = document.getElementById('sidebar');
+    const menuButton = document.querySelector('.menu-button');
+    let descriptionId = 0;
+    const descriptionObserver = new ResizeObserver(entries => {
+      for (const { target } of entries) updateDescriptionToggle(target);
+    });
+
+    function toggleSidebar(force) {
+      const open = typeof force === 'boolean'
+        ? sidebar.classList.toggle('open', force)
+        : sidebar.classList.toggle('open');
+      menuButton.setAttribute('aria-expanded', String(open));
     }
+
+    sidebar.addEventListener('click', event => {
+      const button = event.target.closest('button[data-type]');
+      if (!button) return;
+      showKanbanBoard(button.dataset.type, button.dataset.group);
+      toggleSidebar(false);
+    });
+
+    function updateDescriptionToggle(content) {
+      if (!content.clientWidth) return;
+      const limit = parseFloat(getComputedStyle(content).lineHeight) * 3;
+      content.nextElementSibling.hidden = content.scrollHeight <= Math.round(limit);
+    }
+
+    function observeDescriptions(board) {
+      descriptionObserver.disconnect();
+      for (const content of board.querySelectorAll('.description-content')) {
+        const button = content.nextElementSibling;
+        if (!content.id) {
+          content.id = 'task-description-' + (++descriptionId);
+          button.setAttribute('aria-controls', content.id);
+        }
+        updateDescriptionToggle(content);
+        descriptionObserver.observe(content);
+      }
+    }
+
+    document.getElementById('kanban-areas').addEventListener('click', event => {
+      const button = event.target.closest('.description-toggle');
+      if (!button) return;
+      const collapsed = button.previousElementSibling.toggleAttribute('data-collapsed');
+      button.setAttribute('aria-expanded', String(!collapsed));
+      button.textContent = collapsed ? 'Показать полностью' : 'Свернуть';
+    });
 
     function showKanbanBoard(type, id) {
       document.querySelectorAll('.area').forEach(function(area) {
@@ -438,6 +487,11 @@
       var board = document.getElementById('kanban-' + type + '-' + id);
       if (board) {
         board.classList.add('active');
+        sidebar.querySelectorAll('button[data-type]').forEach(button => {
+          const selected = button.dataset.type === type && button.dataset.group === id;
+          button.setAttribute('aria-pressed', String(selected));
+        });
+        observeDescriptions(board);
         localStorage.setItem('kanbanActiveBoard', JSON.stringify({ type, id }));
       }
     }
@@ -459,24 +513,8 @@
         }
       }
 
-      const firstArea = document.querySelector('.area');
-      if (firstArea) {
-        firstArea.classList.add('active');
-      }
-    }
-
-    function toggleDescription(type, id) {
-      const content = document.getElementById(`desc-${type}-${id}`);
-      if (!content) return;
-
-      const button = content.previousElementSibling;
-      if (content.style.display === 'none' || content.style.display === '') {
-        content.style.display = 'block';
-        if (button) button.textContent = 'Скрыть описание';
-      } else {
-        content.style.display = 'none';
-        if (button) button.textContent = 'Показать описание';
-      }
+      const firstGroup = sidebar.querySelector('button[data-type]');
+      if (firstGroup) showKanbanBoard(firstGroup.dataset.type, firstGroup.dataset.group);
     }
 
     function setTheme(themeName) {
@@ -514,7 +552,7 @@
     document.addEventListener('DOMContentLoaded', function() {
       const availableThemes = ['glass', 'compact', 'night', 'contrast'];
       const savedTheme = localStorage.getItem('kanbanTheme');
-      const initialTheme = availableThemes.includes(savedTheme) ? savedTheme : 'glass';
+      const initialTheme = availableThemes.includes(savedTheme) ? savedTheme : 'compact';
       setTheme(initialTheme);
       restoreActiveBoard();
     });

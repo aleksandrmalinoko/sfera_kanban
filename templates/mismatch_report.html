@@ -100,7 +100,7 @@
     </div>
     <div class="card">
       <div class="label">Суммарная оценка</div>
-      <div class="value">{{ '%.1f'|format(total_estimation) }} ч</div>
+      <div class="value">{{ (total_estimation)|estimate }} ч</div>
     </div>
     {% if tasks_without_parent_funding %}
       <div class="card">
@@ -162,14 +162,14 @@
                 </ul>
               {% else %}<span style="color:var(--muted)">нет данных</span>{% endif %}
             </td>
-            <td class="est">{{ '%.1f'|format(t.estimation or 0) }}</td>
+            <td class="est">{{ (t.estimation or 0)|estimate }}</td>
           </tr>
         {% endfor %}
       </tbody>
       <tfoot>
         <tr>
           <td colspan="5" style="text-align:right; font-weight:600">Итого:</td>
-          <td class="est" style="font-weight:600">{{ '%.1f'|format(total_estimation) }}</td>
+          <td class="est" style="font-weight:600">{{ (total_estimation)|estimate }}</td>
         </tr>
       </tfoot>
     </table>
@@ -196,7 +196,7 @@
               <td class="num">{{ entry.code or '—' }}</td>
               <td>{{ entry.name or '' }}</td>
               <td class="est">{{ entry.tasks_count }}</td>
-              <td class="est increase">+{{ '%.1f'|format(entry.hours) }}</td>
+              <td class="est increase">+{{ (entry.hours)|estimate }}</td>
             </tr>
           {% endfor %}
         </tbody>
