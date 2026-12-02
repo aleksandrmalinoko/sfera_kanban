@@ -53,7 +53,7 @@ app = Flask(
 )
 tasks = []
 label_to_match = None
-selected_area = DEFAULT_AREA
+selected_areas = [DEFAULT_AREA]
 last_fetch_params = None
 projects_loading = False
 
@@ -204,7 +204,7 @@ def run_fetch_job(job_id):
 
 @app.route('/')
 def query_page():
-    return render_template('query.html', areas=AVAILABLE_AREAS, selected_area=selected_area)
+    return render_template('query.html', areas=AVAILABLE_AREAS, selected_areas=selected_areas)
 
 
 @app.route('/api/v1/projects-status')
@@ -276,13 +276,22 @@ def fetch_project_cache():
     })
 
 
+def requested_areas():
+    values = request.form.getlist('area')
+    if any(value not in AVAILABLE_AREAS for value in values):
+        return []
+    return list(dict.fromkeys(values))
+
+
 @app.route('/start-fetch', methods=['POST'])
 def start_fetch():
-    global selected_area
+    global selected_areas
 
     mode = request.form.get('mode')
-    requested_area = request.form.get('area', DEFAULT_AREA)
-    selected_area = requested_area if requested_area in AVAILABLE_AREAS else DEFAULT_AREA
+    areas = requested_areas()
+    if not areas:
+        return jsonify({'ok': False, 'error': 'Выберите хотя бы одну доступную команду'}), 400
+    selected_areas = areas
 
     if mode == 'dates':
         start_date = request.form.get('start_date')
@@ -290,13 +299,13 @@ def start_fetch():
         if not start_date or not end_date:
             return jsonify({'ok': False, 'error': 'Нужно указать диапазон дат'}), 400
 
-        job_id = create_job(mode='dates', area=selected_area, start_date=start_date, end_date=end_date)
+        job_id = create_job(mode='dates', area=selected_areas, start_date=start_date, end_date=end_date)
     else:
         label = (request.form.get('query_label') or '').strip()
         if not label:
             return jsonify({'ok': False, 'error': 'Нужно указать метку'}), 400
 
-        job_id = create_job(mode='label', area=selected_area, label=label)
+        job_id = create_job(mode='label', area=selected_areas, label=label)
 
     thread = Thread(target=run_fetch_job, args=(job_id,), daemon=True)
     thread.start()
@@ -324,11 +333,14 @@ def fetch_status(job_id):
 
 @app.route('/fetch-tasks', methods=['POST'])
 def fetch_tasks():
-    global tasks, label_to_match, selected_area, last_fetch_params
+    global tasks, label_to_match, selected_areas, last_fetch_params
     
     mode = request.form.get('mode')
-    requested_area = request.form.get('area', DEFAULT_AREA)
-    selected_area = requested_area if requested_area in AVAILABLE_AREAS else DEFAULT_AREA
+    areas = requested_areas()
+    if not areas:
+        return render_template('query.html', areas=AVAILABLE_AREAS, selected_areas=[],
+                               error='Выберите хотя бы одну доступную команду'), 400
+    selected_areas = areas
 
     collected_logs = []
 
@@ -343,14 +355,14 @@ def fetch_tasks():
             label = generate_label(start_date, end_date)
             tasks = generate_tasks_dates(
                 start_date, end_date, label,
-                selected_area,
+                selected_areas,
                 progress_callback=progress_callback,
                 on_projects_done=_set_projects_done,
             )
             label_to_match = label
             last_fetch_params = {
                 'mode': mode,
-                'area': selected_area,
+                'area': selected_areas,
                 'start_date': start_date,
                 'end_date': end_date
             }
@@ -358,14 +370,14 @@ def fetch_tasks():
             label = request.form.get('query_label')
             tasks = generate_tasks_label(
                 label,
-                selected_area,
+                selected_areas,
                 progress_callback=progress_callback,
                 on_projects_done=_set_projects_done,
             )
             label_to_match = label
             last_fetch_params = {
                 'mode': mode,
-                'area': selected_area,
+                'area': selected_areas,
                 'label': label,
                 'start_date': None,
                 'end_date': None,
@@ -377,21 +389,20 @@ def fetch_tasks():
             'query.html',
             error=f"Ошибка: {exc}",
             areas=AVAILABLE_AREAS,
-            selected_area=selected_area,
+            selected_areas=selected_areas,
             progress_logs=collected_logs,
         )
 
 
 @app.route('/refresh-tasks', methods=['POST'])
 def refresh_tasks():
-    global tasks, label_to_match, selected_area, last_fetch_params
+    global tasks, label_to_match, selected_areas, last_fetch_params
 
     if not last_fetch_params:
         return jsonify({'ok': False, 'error': 'Нет параметров последнего запроса для обновления'}), 400
 
     mode = last_fetch_params.get('mode')
-    area = last_fetch_params.get('area', DEFAULT_AREA)
-    selected_area = area if area in AVAILABLE_AREAS else DEFAULT_AREA
+    selected_areas = last_fetch_params['area']
 
     _set_projects_loading()
     try:
@@ -399,11 +410,11 @@ def refresh_tasks():
             start_date = last_fetch_params.get('start_date')
             end_date = last_fetch_params.get('end_date')
             label = generate_label(start_date, end_date)
-            tasks = generate_tasks_dates(start_date, end_date, label, selected_area, on_projects_done=_set_projects_done)
+            tasks = generate_tasks_dates(start_date, end_date, label, selected_areas, on_projects_done=_set_projects_done)
             label_to_match = label
         else:
             label = last_fetch_params.get('label')
-            tasks = generate_tasks_label(label, selected_area, on_projects_done=_set_projects_done)
+            tasks = generate_tasks_label(label, selected_areas, on_projects_done=_set_projects_done)
             label_to_match = label
 
         return jsonify({'ok': True})

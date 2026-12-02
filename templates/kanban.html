@@ -183,6 +183,7 @@
       <strong>Номер:</strong>
       <a href="{{ sfera_base_url }}/tasks/area/{{ task.area }}/task/{{ task.number }}" target="_blank" rel="noopener noreferrer">{{ task.number }}</a>
     </div>
+    <div><strong>Команда:</strong> {{ task.area }}</div>
     <div><strong>Название:</strong> <span class="task-name" title="{{ task.name }}">{{ task.name }}</span></div>
     {% if task.description | trim and task.description != ' ' %}
       <div>

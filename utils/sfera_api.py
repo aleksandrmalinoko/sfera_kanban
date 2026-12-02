@@ -424,7 +424,7 @@ def _build_task(sfera_token: str, task_data: dict, area: str) -> dict:
 
 def _generate_tasks_by_query(
     sfera_query: str,
-    area: str,
+    area,
     progress_callback=None,
     force_reload_projects=False,
     on_projects_done=None,
@@ -441,22 +441,26 @@ def _generate_tasks_by_query(
     _notify(progress_callback, "Запрос списка задач...")
     if on_progress:
         on_progress(0, 0)
-    pages_count = get_pages_count(token, sfera_query, progress_callback)
-    if on_progress:
-        on_progress(0, pages_count)
+    areas = [area] if isinstance(area, str) else area
+    sources = []
+    for team in areas:
+        query = f"area%20%3D%20%27{team}%27%20and%20{sfera_query}"
+        sources.append((team, query, get_pages_count(token, query, progress_callback)))
 
+    total_pages = sum(count for _, _, count in sources)
+    completed = 0
     tasks_list = []
     all_consumer_uuids: set = set()
-
-    for page in range(pages_count):
-        page_tasks = get_all_tasks(token, page, sfera_query, progress_callback)
-        for task_data in page_tasks:
-            task = _build_task(token, task_data, area)
-            for uuid in task.get("consumer_uuids") or []:
-                all_consumer_uuids.add(uuid)
-            tasks_list.append(task)
-        if on_progress:
-            on_progress(page + 1, pages_count)
+    for team, query, count in sources:
+        _notify(progress_callback, f"Загрузка задач команды {team}")
+        for page in range(count):
+            for task_data in get_all_tasks(token, page, query, progress_callback):
+                task = _build_task(token, task_data, team)
+                all_consumer_uuids.update(task.get("consumer_uuids") or [])
+                tasks_list.append(task)
+            completed += 1
+            if on_progress:
+                on_progress(completed, total_pages)
 
     # Сохраняем в pickle сразу (с placeholder-значениями ⏳)
     with open('tasks_dict.pickle', 'wb') as f:
@@ -602,10 +606,10 @@ def _generate_tasks_by_query(
 
 
 def generate_tasks_label(query, area, progress_callback=None, on_projects_done=None, on_progress=None):
-    sfera_query = f"area%20%3D%20%27{area}%27%20and%20label%20%3D%20%27{query}%27"
+    sfera_query = f"label%20%3D%20%27{query}%27"
     return _generate_tasks_by_query(sfera_query, area, progress_callback=progress_callback, on_projects_done=on_projects_done, on_progress=on_progress)
 
 
 def generate_tasks_dates(start_date, end_date, label, area, progress_callback=None, on_projects_done=None, on_progress=None):
-    sfera_query = f"area%20%3D%20%27{area}%27%20and%20dueDate%20%3C%3D%20%22{end_date}%22%20and%20dueDate%20%3E%3D%20%22{start_date}%22"
+    sfera_query = f"dueDate%20%3C%3D%20%22{end_date}%22%20and%20dueDate%20%3E%3D%20%22{start_date}%22"
     return _generate_tasks_by_query(sfera_query, area, progress_callback=progress_callback, on_projects_done=on_projects_done, on_progress=on_progress)

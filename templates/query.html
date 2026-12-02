@@ -33,6 +33,9 @@
       margin-bottom: 20px;
     }
 
+    fieldset { max-height: 28vh; overflow-y: auto; text-align: left; }
+    fieldset label { display: block; padding: 3px; }
+
     .query-form label {
       font-size: 16px;
     }
@@ -150,11 +153,12 @@
 
     <form id="fetch-form" action="/fetch-tasks" method="POST" onsubmit="return startFetch(event)">
       <input type="hidden" name="mode" value="dates" />
-      <select name="area" id="area-select">
+      <fieldset>
+        <legend>Команды</legend>
         {% for area in areas %}
-          <option value="{{ area }}" {% if area == selected_area %}selected{% endif %}>{{ area }}</option>
+          <label><input type="checkbox" name="area" value="{{ area }}" {% if area in selected_areas %}checked{% endif %}> {{ area }}</label>
         {% endfor %}
-      </select>
+      </fieldset>
       <h2>Выберите диапазон дат</h2>
 
       <div id="dates-input">
@@ -171,6 +175,10 @@
     let statusPollInterval = null;
 
     function validateForm() {
+      if (!document.querySelector('[name="area"]:checked')) {
+        alert('Выберите хотя бы одну команду.');
+        return false;
+      }
       const start = document.querySelector('[name="start_date"]').value;
       const end = document.querySelector('[name="end_date"]').value;
       if (!start || !end) {
