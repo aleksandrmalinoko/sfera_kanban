@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Перенос задач</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.45 system-ui,sans-serif;background:#f4f6fa;color:#17233a;margin:0}main{max-width:1450px;margin:auto;padding:24px}a{color:#2456a4}h1{margin:.5em 0}
+fieldset,.actions,.table-wrap{border:1px solid #cdd5e1;border-radius:10px;background:white;padding:16px;margin:12px 0}
+fieldset,.actions{display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px}label.field{display:grid;gap:4px}select,input,button{font:inherit;padding:5px;max-width:100%}button{cursor:pointer}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid #dde2ea}summary{cursor:pointer}.systems{display:grid;max-height:12rem;overflow:auto}#outcome{white-space:pre-line}
+</style></head><body><main>
+<a href="{{ url_for('kanban') }}">← Доска</a><h1>Перенос задач</h1>
+<fieldset id="filters"><legend>Фильтры</legend>
+<label class="field">Исполнитель<select id="assignee"><option value="">Все исполнители</option></select></label>
+<details><summary>Системы (<span id="systemCount">0</span>)</summary><div class="systems" id="systems"></div></details>
+<label class="field">Текущий проект<select id="source"><option value="">Все проекты</option><option value="-">Без проекта</option></select></label>
+<label class="field">Название задачи<input id="search" type="search"></label></fieldset>
+<div class="actions"><strong id="count" aria-live="polite"></strong>
+<label class="field">Новый проект<select id="target"><option value="">Выберите проект</option></select></label>
+<button id="move" disabled>Перенести</button></div>
+<p role="status" id="outcome"></p>
+<div class="table-wrap"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Выбрать все найденные задачи"></th>
+<th>Номер</th><th>Название</th><th>Исполнитель</th><th>Системы</th><th>Текущий проект</th></tr></thead><tbody></tbody></table>
+<p id="empty" hidden>По этим условиям задач нет.</p></div>
+<script>
+const rows = {{ rows|tojson }}, projects = {{ projects|tojson }};
+const el = id => document.getElementById(id);
+const sorted = items => [...new Set(items)].sort((a,b) => a.localeCompare(b,'ru'));
+const label = key => projects[key] || key;
+for (const name of sorted(rows.map(row => row.assignee))) el('assignee').add(new Option(name,name));
+for (const name of sorted(rows.flatMap(row => row.systems))) {
+  const box = document.createElement('input'), item = document.createElement('label');
+  box.type = 'checkbox'; box.value = name; item.append(box,name); el('systems').append(item);
+}
+const current = new Set(rows.flatMap(row => row.projects));
+for (const key of [...new Set([...Object.keys(projects), ...current])].sort((a,b)=>label(a).localeCompare(label(b),'ru'))) {
+  if (current.has(key)) el('source').add(new Option(label(key),key));
+  if (Object.hasOwn(projects,key)) el('target').add(new Option(label(key),key));
+}
+let visible = [], selected = new Set(), busy = false;
+function counts() {
+  el('count').textContent = 'Найдено: '+visible.length+' · Выбрано: '+selected.size;
+  el('all').checked = !!visible.length && selected.size === visible.length;
+  el('all').indeterminate = selected.size > 0 && selected.size < visible.length;
+  el('all').disabled = busy || !visible.length;
+  el('move').disabled = busy || !selected.size || !el('target').value;
+}
+function render() {
+  const systems = [...el('systems').querySelectorAll(':checked')].map(box=>box.value);
+  const source = el('source').value, term = el('search').value.trim().toLocaleLowerCase();
+  visible = rows.filter(r=>(!el('assignee').value || r.assignee === el('assignee').value)
+    && (!systems.length || r.systems.some(s=>systems.includes(s)))
+    && (!source || (source === '-' ? !r.projects.length : r.projects.includes(source)))
+    && r.name.toLocaleLowerCase().includes(term));
+  el('systemCount').textContent = systems.length;
+  const body = document.querySelector('tbody'); body.replaceChildren();
+  for (const r of visible) {
+    const tr = body.insertRow(), box = document.createElement('input');
+    box.type='checkbox'; box.checked=selected.has(r.number); box.disabled=busy;
+    box.setAttribute('aria-label','Выбрать '+r.number);
+    box.onchange=()=>{if(box.checked) selected.add(r.number); else selected.delete(r.number); counts()};
+    tr.insertCell().append(box);
+    for(const value of [r.number,r.name,r.assignee,r.systems.join(', '),r.projects.map(label).join(', ') || 'Без проекта']) tr.insertCell().textContent=value;
+  }
+  el('empty').hidden=!!visible.length; counts();
+}
+el('filters').oninput=()=>{selected.clear(); render()};
+el('all').onchange=()=>{selected=new Set(el('all').checked ? visible.map(r=>r.number) : []); render()};
+el('target').onchange=counts;
+el('move').onclick=async()=>{
+  const project=el('target').value, batch=visible.filter(r=>selected.has(r.number));
+  const sources=sorted(batch.flatMap(r=>r.projects.length ? r.projects.map(label) : ['Без проекта']));
+  if(!confirm('Перенести задач: '+batch.length+'?\nТекущие проекты: '+sources.join(', ')+'\nВесь список проектов каждой задачи будет заменён на '+label(project))) return;
+  busy=true; el('filters').disabled=true; el('target').disabled=true; render();
+  el('outcome').textContent='Идёт перенос…';
+  try {
+    const response=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({project,selected:Object.fromEntries(batch.map(r=>[r.number,r.projects]))})});
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.error || 'Ошибка переноса');
+    const messages=[];
+    for(const row of batch) {
+      const error=data.results[row.number];
+      if(error === null) {row.projects=[project]; selected.delete(row.number)}
+      messages.push(row.number+' — '+(error || 'перенесена'));
+    }
+    if (!Array.from(el('source').options).some(o=>o.value===project)) el('source').add(new Option(label(project),project));
+    el('outcome').textContent=messages.concat(data.warning || []).join('\n');
+  } catch(error) {el('outcome').textContent=error.message+' Загрузите актуальные данные перед повтором.'}
+  finally {busy=false; el('filters').disabled=false; el('target').disabled=false; render()}
+};
+render();
+</script></main></body></html>

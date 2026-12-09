@@ -26,6 +26,8 @@ from utils.app_config import (
     SFERA_BASE_URL,
 )
 from utils.sfera_api import (
+    replace_task_project,
+    _load_funding_cache_from_db,
     generate_tasks_dates, 
     generate_tasks_label, 
     _init_funding_cache_db,
@@ -542,6 +544,81 @@ def _parent_fundings_union(task):
                 by_text[key] = f
                 ordered.append(f)
     return ordered
+
+
+transfer_lock = Lock()
+
+
+def transfer_catalog():
+    catalog = _load_funding_cache_from_db() if CACHE_PROJECTS_ENABLED else {}
+    for task in tasks:
+        for record in [task, *(task.get('parents') or [])]:
+            for funding in _task_fundings_list(record):
+                key = funding.get('uuid')
+                if key and key not in catalog:
+                    catalog[key] = (funding.get('code'), funding.get('name'))
+    return catalog
+
+
+def current_projects(task):
+    return task.get('consumer_uuids') or ([task['consumer_uuid']] if task.get('consumer_uuid') else [])
+
+
+@app.get('/task-transfer')
+def transfer_page():
+    catalog = transfer_catalog()
+    projects = {key: ' '.join(filter(None, value)) or key for key, value in catalog.items()}
+    rows = [dict(number=t['number'], name=t.get('name', ''), assignee=t.get('assignee', ''),
+                 systems=t.get('systems') or [], projects=current_projects(t)) for t in tasks]
+    return render_template('task_transfer.html', rows=rows, projects=projects)
+
+
+@app.post('/task-transfer')
+def transfer_selected():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify(error='Некорректный запрос'), 400
+    selected = data.get('selected')
+    project = data.get('project')
+    with transfer_lock:
+        catalog = transfer_catalog()
+        if not isinstance(project, str) or project not in catalog or not isinstance(selected, dict) or not selected:
+            return jsonify(error='Выберите задачи и проект назначения'), 400
+        if projects_loading:
+            return jsonify(error='Дождитесь загрузки проектов и обновите страницу'), 409
+        by_number = {task['number']: task for task in tasks}
+        try:
+            token = get_sfera_token()
+        except Exception:
+            return jsonify(error='Не удалось авторизоваться в Сфере'), 502
+        results = {}
+        code, name = catalog[project]
+        for number, expected in selected.items():
+            task = by_number.get(number)
+            if task is None or current_projects(task) != expected:
+                results[number] = 'Выборка изменилась. Обновите страницу.'
+                continue
+            if expected != [project]:
+                try:
+                    replace_task_project(number, project, token)
+                except Exception:
+                    results[number] = 'Сфера не подтвердила перенос'
+                    continue
+                parent_ids = {key for parent in task.get('parents', []) for key in current_projects(parent)}
+                task.update(projectConsumer=[project], consumer_uuids=[project], consumer_uuid=project,
+                            funding_code=code, funding_name=name,
+                            fundings=[dict(uuid=project, code=code, name=name)],
+                            funding_mismatch=bool(task.get('parents')) and project not in parent_ids)
+            results[number] = None
+        if any(value is None for value in results.values()):
+            temp = _pickle_path.with_suffix('.transfer.tmp')
+            try:
+                with temp.open('wb') as stream:
+                    pickle.dump(tasks, stream)
+                temp.replace(_pickle_path)
+            except OSError:
+                return jsonify(results=results, warning='Не удалось сохранить локальную копию. Обновите данные из Сферы.')
+        return jsonify(results=results)
 
 
 @app.route('/project-report')

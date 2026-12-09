@@ -290,6 +290,14 @@ def get_sfera_token(progress_callback=None):
     return token
 
 
+def replace_task_project(number, project, token):
+    response = requests.patch(
+        f"{TASK_URL}/{number}", headers={"Authorization": f"Bearer {token}"},
+        json={"projectConsumer": [project]}, verify=False, timeout=REQUEST_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+
+
 def get_pagination(token, sfera_query, progress_callback=None):
     get_pages_headers = {
         "Authorization": f"Bearer {token}",
