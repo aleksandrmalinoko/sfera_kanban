@@ -287,6 +287,7 @@
       </div>
     </div>
     <a class="report-link" href="{{ url_for('mismatch_report') }}">Отчёт о расхождениях</a>
+    <a class="report-link" href="{{ url_for('project_report') }}">Сводка по проектам</a>
   </nav>
 
   <div class="content">
@@ -297,7 +298,6 @@
       <button class="theme-btn" data-theme="night" onclick="setTheme('night')">Night</button>
       <button class="theme-btn" data-theme="contrast" onclick="setTheme('contrast')">Contrast</button>
       <button id="refresh-btn" class="refresh-btn" onclick="refreshTasks()">Обновить</button>
-      <a class="refresh-btn" href="{{ url_for('project_report') }}">Сводка по проектам</a>
       <button id="exportBtn" class="refresh-btn">Сохранить</button>
     </div>
 
