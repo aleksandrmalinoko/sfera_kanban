@@ -403,9 +403,10 @@ def _build_task(sfera_token: str, task_data: dict, area: str) -> dict:
         task_due_date = 'Без срока исполнения'
 
     try:
-        task_estimation = float(task_data.get("estimation"))
-        task_estimation = round(task_estimation / 3600, 1)
+        estimate_seconds = float(task_data.get("estimation"))
+        task_estimation = round(estimate_seconds / 3600, 1)
     except Exception:
+        estimate_seconds = 0
         task_estimation = 0
 
     return {
@@ -417,6 +418,7 @@ def _build_task(sfera_token: str, task_data: dict, area: str) -> dict:
         "label": ", ".join(label),
         "parents": task_normilized_parent,
         "estimation": task_estimation,
+        "estimate_seconds": estimate_seconds,
         "systems": [s.get("name", "") for s in task_data.get("systems", [])] if task_data.get("systems") else ["! Нет Системы"],
         **funding_info
     }

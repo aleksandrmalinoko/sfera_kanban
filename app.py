@@ -3,12 +3,13 @@ from pathlib import Path
 import sys
 from threading import Lock, Thread
 from uuid import uuid4
-from io import StringIO
+from io import BytesIO, StringIO
 import csv
 import json
 import sqlite3
 import pickle
-from flask import Response
+from flask import Response, send_file
+from utils.project_report import build_report, write_workbook
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 
 from utils.app_config import (
@@ -541,6 +542,18 @@ def _parent_fundings_union(task):
                 by_text[key] = f
                 ordered.append(f)
     return ordered
+
+
+@app.route('/project-report')
+def project_report():
+    areas = (last_fetch_params or {}).get('area', [])
+    report = build_report(tasks, areas, _task_fundings_list)
+    if request.args.get('format') == 'xlsx':
+        output = BytesIO()
+        write_workbook(report, output)
+        output.seek(0)
+        return send_file(output, as_attachment=True, download_name='project-report.xlsx')
+    return render_template('project_report.html', report=report)
 
 
 @app.route('/export-csv')
