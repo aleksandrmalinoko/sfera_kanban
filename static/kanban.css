@@ -44,7 +44,8 @@ body[data-theme='compact'] {
   border-right: 1px solid var(--task-border);
 }
 
-.sidebar-columns { display: block; }
+.sidebar-tabs { position: sticky; top: -10px; display: flex; padding: 6px 0; background: var(--task-bg); }
+.sidebar .sidebar-tabs button { width: auto; flex: auto; padding: 7px 2px; font-size: 12px; text-align: center; }
 .sidebar-column h3 { font-size: 12px; border: 0; margin: 15px 0 4px; padding: 5px 8px; }
 .sidebar-column ul li { padding: 0; border: 0; white-space: normal; }
 .sidebar-column ul li:hover { background: transparent; }
@@ -64,6 +65,7 @@ body[data-theme='compact'] {
   overflow-wrap: anywhere;
 }
 .sidebar button:hover { background: var(--theme-btn-bg); }
+.sidebar button[aria-selected='true'],
 .sidebar button[aria-pressed='true'] {
   background: var(--theme-btn-active-bg);
   color: var(--theme-btn-active-text);

@@ -125,7 +125,7 @@ def create_job(mode, area, label=None, start_date=None, end_date=None):
             'start_date': start_date,
             'end_date': end_date,
             'progress_current': 0,
-            'progress_total': 0,
+            'progress_total': None,
         }
     return job_id
 

@@ -144,10 +144,10 @@
     {% endif %}
 
     <div class="progress-section" id="progress-section">
+      <div class="progress-status" id="progress-status">Подготовка…</div>
       <div class="progress-bar-track">
         <div class="progress-bar-fill indeterminate" id="progress-bar"></div>
       </div>
-      <div class="progress-status" id="progress-status">Подготовка…</div>
       <div class="progress-log" id="progress-log"></div>
     </div>
 
@@ -207,12 +207,12 @@
 
     function setProgressBar(current, total) {
       const bar = document.getElementById('progress-bar');
-      if (total <= 0) {
+      if (total == null) {
         bar.classList.add('indeterminate');
         bar.style.width = '';
       } else {
         bar.classList.remove('indeterminate');
-        bar.style.width = Math.round(current / total * 100) + '%';
+        bar.style.width = (total ? Math.min(100, current / total * 100) : 100) + '%';
       }
     }
 
@@ -230,7 +230,7 @@
 
     function showError(message) {
       setProgressStatus(message, true);
-      setProgressBar(0, 0);
+      setProgressBar(0, null);
     }
 
     async function pollStatus(jobId, signal) {
@@ -245,8 +245,9 @@
           return;
         }
 
-        setProgressStatus(data.message || 'Идёт загрузка…');
-        setProgressBar(data.progress_current || 0, data.progress_total || 0);
+        setProgressStatus(data.progress_total == null ? 'Загружаем задачи…' :
+          `Загружено ${data.progress_current} из ${data.progress_total} задач`);
+        setProgressBar(data.progress_current || 0, data.progress_total);
         appendLog(data.logs || []);
 
         if (data.status === 'done') {
@@ -282,9 +283,9 @@
       const { signal } = activeRequest;
       submitBtn.disabled = true;
       appendLog([]);
-      setProgressBar(0, 0);
+      setProgressBar(0, null);
       showProgress();
-      setProgressStatus('Запускаем загрузку задач…');
+      setProgressStatus('Загружаем задачи…');
 
       const form = document.getElementById('fetch-form');
       const formData = new FormData(form);

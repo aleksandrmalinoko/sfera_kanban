@@ -290,12 +290,12 @@ def get_sfera_token(progress_callback=None):
     return token
 
 
-def get_pages_count(token, sfera_query, progress_callback=None):
+def get_pagination(token, sfera_query, progress_callback=None):
     get_pages_headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json"
     }
-    get_pages_url = f"{BASE_URL}/app/tasks/api/v1/entity-views?attributes=name&query={sfera_query}"
+    get_pages_url = f"{BASE_URL}/app/tasks/api/v1/entity-views?size=20&attributes=name&query={sfera_query}"
     response = _request_with_retries(
         "GET",
         get_pages_url,
@@ -303,9 +303,11 @@ def get_pages_count(token, sfera_query, progress_callback=None):
         verify=False,
         progress_callback=progress_callback,
     )
-    tasks_count = int(response.json().get('totalPages', 0))
-    _notify(progress_callback, f"Фильтр вернул страниц: {tasks_count}")
-    return tasks_count
+    metadata = response.json()
+    pages = int(metadata.get('totalPages', 0))
+    total = metadata.get('totalElements')
+    _notify(progress_callback, f"Фильтр вернул страниц: {pages}")
+    return pages, int(total) if total is not None else None
 
 
 def get_all_tasks(token, page, sfera_query, progress_callback=None):
@@ -442,27 +444,37 @@ def _generate_tasks_by_query(
 
     _notify(progress_callback, "Запрос списка задач...")
     if on_progress:
-        on_progress(0, 0)
+        on_progress(0, None)
     areas = [area] if isinstance(area, str) else area
     sources = []
     for team in areas:
         query = f"area%20%3D%20%27{team}%27%20and%20{sfera_query}"
-        sources.append((team, query, get_pages_count(token, query, progress_callback)))
+        pages, total = get_pagination(token, query, progress_callback)
+        last_page = None
+        if total is None:
+            last_page = get_all_tasks(token, pages - 1, query) if pages else []
+            total = max(0, pages - 1) * 20 + len(last_page)
+        sources.append((team, query, pages, total, last_page))
 
-    total_pages = sum(count for _, _, count in sources)
-    completed = 0
+    total_tasks = sum(total for _, _, _, total, _ in sources)
+    if on_progress:
+        on_progress(0, total_tasks)
     tasks_list = []
     all_consumer_uuids: set = set()
-    for team, query, count in sources:
+    for team, query, count, _, last_page in sources:
         _notify(progress_callback, f"Загрузка задач команды {team}")
         for page in range(count):
-            for task_data in get_all_tasks(token, page, query, progress_callback):
+            if page == count - 1 and last_page is not None:
+                rows = last_page
+                _notify(progress_callback, f"Страница {page + 1}: задач получено {len(rows)}")
+            else:
+                rows = get_all_tasks(token, page, query, progress_callback)
+            for task_data in rows:
                 task = _build_task(token, task_data, team)
                 all_consumer_uuids.update(task.get("consumer_uuids") or [])
                 tasks_list.append(task)
-            completed += 1
             if on_progress:
-                on_progress(completed, total_pages)
+                on_progress(len(tasks_list), total_tasks)
 
     # Сохраняем в pickle сразу (с placeholder-значениями ⏳)
     with open('tasks_dict.pickle', 'wb') as f:

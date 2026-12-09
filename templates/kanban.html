@@ -260,32 +260,21 @@
   </header>
 
   <nav class="sidebar" id="sidebar" aria-label="Группировка задач и отчёты">
-    <div class="sidebar-columns">
-      <div class="sidebar-column">
-        <h3>Исполнители</h3>
-        <ul>
-          {% for assignee in grouped_tasks.keys() %}
-          <li><button type="button" data-type="assignee" data-group="{{ assignee }}">{{ assignee }}</button></li>
-          {% endfor %}
-        </ul>
-      </div>
-      <div class="sidebar-column">
-        <h3>Системы</h3>
-        <ul>
-          {% for system in grouped_systems.keys() %}
-          <li><button type="button" data-type="system" data-group="{{ system }}">{{ system }}</button></li>
-          {% endfor %}
-        </ul>
-      </div>
-      <div class="sidebar-column">
-        <h3>Проекты</h3>
-        <ul>
-          {% for funding in grouped_funding.keys() %}
-          <li><button type="button" data-type="funding" data-group="{{ funding }}">{{ funding }}</button></li>
-          {% endfor %}
-        </ul>
-      </div>
+    {% set sections = [('assignee', 'Сотрудники', grouped_tasks), ('system', 'Системы', grouped_systems), ('funding', 'Проекты', grouped_funding)] %}
+    <div class="sidebar-tabs" role="tablist" aria-label="Группировка задач">
+      {% for key, label, groups in sections %}
+      <button type="button" role="tab" id="tab-{{ key }}" aria-controls="panel-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}">{{ label }}</button>
+      {% endfor %}
     </div>
+    {% for key, label, groups in sections %}
+    <div class="sidebar-column" role="tabpanel" id="panel-{{ key }}" aria-labelledby="tab-{{ key }}" {% if not loop.first %}hidden{% endif %}>
+      <ul>
+        {% for group in groups %}
+        <li><button type="button" data-type="{{ key }}" data-group="{{ group }}">{{ group }}</button></li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
     <a class="report-link" href="{{ url_for('mismatch_report') }}">Отчёт о расхождениях</a>
     <a class="report-link" href="{{ url_for('project_report') }}">Сводка по проектам</a>
   </nav>
@@ -446,6 +435,28 @@
         : sidebar.classList.toggle('open');
       menuButton.setAttribute('aria-expanded', String(open));
     }
+
+    const tabs = Array.from(sidebar.querySelectorAll('[role="tab"]'));
+    function selectTab(selected) {
+      for (const tab of tabs) {
+        const active = tab === selected;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+      }
+      sidebar.scrollTop = 0;
+    }
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', event => {
+        const positions = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 };
+        if (!(event.key in positions)) return;
+        event.preventDefault();
+        const next = tabs[(positions[event.key] + tabs.length) % tabs.length];
+        selectTab(next);
+        next.focus();
+      });
+    });
 
     sidebar.addEventListener('click', event => {
       const button = event.target.closest('button[data-type]');
