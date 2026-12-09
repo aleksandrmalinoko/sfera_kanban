@@ -290,11 +290,16 @@ def get_sfera_token(progress_callback=None):
     return token
 
 
+def project_change_request(number, project):
+    from urllib.parse import quote
+    return dict(method="PATCH", url=f"{TASK_URL}/{quote(str(number), safe='')}",
+                headers={"Content-Type": "application/json"}, json={"projectConsumer": [project]})
+
+
 def replace_task_project(number, project, token):
-    response = requests.patch(
-        f"{TASK_URL}/{number}", headers={"Authorization": f"Bearer {token}"},
-        json={"projectConsumer": [project]}, verify=False, timeout=REQUEST_TIMEOUT_SECONDS,
-    )
+    spec = project_change_request(number, project)
+    spec["headers"]["Authorization"] = f"Bearer {token}"
+    response = requests.request(**spec, verify=False, timeout=REQUEST_TIMEOUT_SECONDS)
     response.raise_for_status()
 
 

@@ -1,0 +1,48 @@
+* { box-sizing:border-box }
+body { margin:0; background:#f4f6fa; color:#192b43; font:16px/1.45 system-ui,sans-serif }
+main { max-width:1420px; margin:auto; padding:24px clamp(12px,4vw,56px) }
+a { color:#225dbe; text-decoration:none }
+h1 { margin:.35em 0 .65em; font-size:clamp(28px,4vw,38px) }
+h2 { font-size:22px; margin:24px 0 12px }
+.card, dialog { background:white; border:1px solid #ccd6e2; border-radius:12px }
+.filters { padding:20px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px }
+.search { grid-column:1/-1 }
+.picker,.search { position:relative; min-width:0; display:grid; gap:5px; color:#475a72; font-size:14px }
+button,input[type=search] { font:inherit; border:1px solid #adbbcb; border-radius:7px; padding:9px 12px; background:white; color:#192b43; min-height:42px }
+button { cursor:pointer }
+button:disabled { opacity:.5; cursor:default }
+button:focus-visible,input:focus-visible { outline:3px solid #4d86d8; outline-offset:2px }
+.trigger { width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; text-align:left }
+.trigger span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.trigger b { color:#53677f }
+input[type=search] { width:100%; min-width:0; font-size:16px }
+.panel { position:absolute; z-index:3; top:calc(100% + 4px); width:100%; background:white; border:1px solid #aebed0; box-shadow:0 6px 24px #172e501c; border-radius:9px; padding:9px }
+.options { max-height:min(28vh,240px); overflow:auto; margin-top:5px }
+.options label { display:flex; gap:8px; align-items:center; padding:8px; overflow-wrap:anywhere; cursor:pointer }
+.options label:hover { background:#eff4fa }
+input[type=checkbox],input[type=radio] { accent-color:#225dbe; width:17px; height:17px; flex:none }
+.table-wrap { overflow:auto }
+table { border-collapse:collapse; width:100%; min-width:740px }
+th,td { text-align:left; padding:10px; border-bottom:1px solid #e3e8ef; overflow-wrap:anywhere }
+th { color:#52677c; font-size:14px; background:#fafbfd }
+td:nth-child(3) { width:30% }
+.actions { position:sticky; bottom:10px; margin-top:16px; padding:12px 18px; display:flex; align-items:center; gap:16px; box-shadow:0 4px 18px #172e5014 }
+.actions strong { margin-right:auto }
+.actions .picker { display:flex; align-items:center; gap:10px; width:min(440px,50%) }
+.actions .picker>span { white-space:nowrap }
+.actions .panel { top:auto; bottom:calc(100% + 5px); right:0 }
+.primary { background:#225dbe; color:white; border-color:#225dbe;font-weight:600 }
+dialog { width:min(750px,94vw); max-height:90vh; padding:24px;color:inherit }
+dialog h2 { margin-top:0;overflow-wrap:anywhere }
+dialog::backdrop { background:#192b436b }
+pre { background:#eff3f8; padding:14px; border-radius:7px; max-height:40vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
+footer { display:flex; justify-content:flex-end; gap:10px }
+#outcome { white-space:pre-line; max-height:12em; overflow:auto }
+#empty { padding:0 14px }
+[hidden] { display:none!important }
+@media(max-width:700px) {
+ .filters { grid-template-columns:minmax(0,1fr); gap:12px; padding:14px }
+ .actions { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px }
+ .actions .picker { grid-row:2; width:auto; display:grid }
+ .actions .primary { grid-row:2; align-self:end }
+}

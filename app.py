@@ -26,7 +26,7 @@ from utils.app_config import (
     SFERA_BASE_URL,
 )
 from utils.sfera_api import (
-    replace_task_project,
+    replace_task_project, project_change_request,
     _load_funding_cache_from_db,
     generate_tasks_dates, 
     generate_tasks_label, 
@@ -571,6 +571,28 @@ def transfer_page():
     rows = [dict(number=t['number'], name=t.get('name', ''), assignee=t.get('assignee', ''),
                  systems=t.get('systems') or [], projects=current_projects(t)) for t in tasks]
     return render_template('task_transfer.html', rows=rows, projects=projects)
+
+
+@app.post('/task-transfer/preview')
+def transfer_preview():
+    from urllib.parse import urlsplit, urlunsplit
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify(error='Некорректный запрос'), 400
+    project, selected = data.get('project'), data.get('selected')
+    if not isinstance(project, str) or project not in transfer_catalog() or not isinstance(selected, dict) or not selected:
+        return jsonify(error='Выберите задачи и проект назначения'), 400
+    by_number = {str(task['number']): task for task in tasks}
+    specs = []
+    for number, expected in selected.items():
+        if number not in by_number or current_projects(by_number[number]) != expected:
+            return jsonify(error='Выборка изменилась. Обновите страницу.'), 409
+        if expected != [project]:
+            spec = project_change_request(number, project)
+            url = urlsplit(spec['url'])
+            spec['url'] = urlunsplit((url.scheme, url.netloc.rsplit('@', 1)[-1], url.path, '', ''))
+            specs.append(spec)
+    return jsonify(requests=specs)
 
 
 @app.post('/task-transfer')
