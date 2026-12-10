@@ -1,6 +1,8 @@
 from datetime import datetime
 from pathlib import Path
 import sys
+from queue import SimpleQueue
+from requests.exceptions import HTTPError, Timeout, ConnectionError as RequestConnectionError
 from threading import Lock, Thread
 from uuid import uuid4
 from io import BytesIO, StringIO
@@ -9,6 +11,7 @@ import json
 import sqlite3
 import pickle
 from flask import Response, send_file
+from utils.transfer_history import history_db, start_batch, record
 from utils.project_report import build_report, write_workbook
 from flask import Flask, jsonify, redirect, render_template, request, url_for
 
@@ -26,7 +29,7 @@ from utils.app_config import (
     SFERA_BASE_URL,
 )
 from utils.sfera_api import (
-    replace_task_project, project_change_request,
+    replace_task_project, project_change_request, live_task_projects, set_task_projects,
     _load_funding_cache_from_db,
     generate_tasks_dates, 
     generate_tasks_label, 
@@ -568,7 +571,10 @@ def current_projects(task):
 def transfer_page():
     catalog = transfer_catalog()
     projects = {key: ' '.join(filter(None, value)) or key for key, value in catalog.items()}
-    rows = [dict(number=t['number'], name=t.get('name', ''), assignee=t.get('assignee', ''),
+    base = SFERA_BASE_URL.rstrip('/')
+    rows = [dict(number=t['number'], url=f"{base}/tasks/area/{t.get('area') or DEFAULT_AREA}/task/{t['number']}",
+                 seconds=t.get('estimate_seconds') if t.get('estimate_seconds') is not None else (t.get('estimation') or 0) * 3600,
+                 name=t.get('name', ''), assignee=t.get('assignee', ''),
                  systems=t.get('systems') or [], projects=current_projects(t)) for t in tasks]
     return render_template('task_transfer.html', rows=rows, projects=projects)
 
@@ -602,45 +608,193 @@ def transfer_selected():
         return jsonify(error='Некорректный запрос'), 400
     selected = data.get('selected')
     project = data.get('project')
-    with transfer_lock:
+    if request.args.get('progress') != '1':
+        result, status = run_transfer(project, selected, lambda *args, **kwargs: None)
+        return jsonify(result), status
+
+    events = SimpleQueue()
+
+    def notify(kind, **fields):
+        events.put(dict(kind=kind, time=datetime.now().strftime('%H:%M:%S'), **fields))
+
+    def worker():
+        try:
+            result, _ = run_transfer(project, selected, notify)
+            result.pop('results', None)
+            notify('end', **result)
+        except Exception:
+            app.logger.exception('Ошибка обработки переноса')
+            notify('end', error='Перенос прерван. Обновите данные из Сферы.')
+
+    def stream():
+        while True:
+            event = events.get()
+            yield json.dumps(event, ensure_ascii=False) + '\n'
+            if event['kind'] == 'end':
+                break
+
+    notify('waiting')
+    Thread(target=worker).start()
+    return Response(stream(), mimetype='application/x-ndjson', headers={'Cache-Control': 'no-store'})
+
+
+def transfer_error(exc):
+    if isinstance(exc, Timeout):
+        return 'Истекло время ожидания ответа Сферы'
+    if isinstance(exc, HTTPError) and exc.response is not None:
+        return f'Сфера вернула HTTP {exc.response.status_code}'
+    if isinstance(exc, RequestConnectionError):
+        return 'Ошибка соединения со Сферой'
+    return 'Сфера не подтвердила перенос'
+
+
+def run_transfer(project, selected, notify):
+    with transfer_lock, history_db() as db:
         catalog = transfer_catalog()
         if not isinstance(project, str) or project not in catalog or not isinstance(selected, dict) or not selected:
-            return jsonify(error='Выберите задачи и проект назначения'), 400
+            return dict(error='Выберите задачи и проект назначения'), 400
         if projects_loading:
-            return jsonify(error='Дождитесь загрузки проектов и обновите страницу'), 409
+            return dict(error='Дождитесь загрузки проектов и обновите страницу'), 409
         by_number = {task['number']: task for task in tasks}
+        batch = start_batch(db, project, ' '.join(filter(None, catalog[project])) or project, selected)
+        try:
+            token = get_sfera_token()
+        except Exception:
+            with db:
+                db.execute("UPDATE entries SET state='failed',note=? WHERE batch=?",
+                           ('Не удалось авторизоваться в Сфере', batch))
+            return dict(error='Не удалось авторизоваться в Сфере'), 502
+        results = {}
+        for number, expected in selected.items():
+            notify('current', number=number)
+            task = by_number.get(number)
+            if task is None or current_projects(task) != expected:
+                results[number] = 'Выборка изменилась. Обновите страницу.'
+                record(db, batch, number, 'failed', results[number])
+                notify('result', number=number, error=results[number])
+                continue
+            if expected != [project]:
+                try:
+                    if live_task_projects(number, token) != expected:
+                        raise ProjectConflict()
+                    replace_task_project(number, project, token)
+                except Exception as exc:
+                    results[number] = 'Проекты задачи изменились в Сфере' if isinstance(exc, ProjectConflict) else transfer_error(exc)
+                    record(db, batch, number, 'failed', results[number])
+                    notify('result', number=number, error=results[number])
+                    continue
+                record(db, batch, number, 'moved')
+                update_task_projects(task, [project], catalog)
+            else:
+                record(db, batch, number, 'unchanged')
+            results[number] = None
+            notify('result', number=number, error=None, unchanged=expected == [project])
+        if any(value is None for value in results.values()):
+            warning = save_transfer_cache()
+            if warning:
+                return dict(results=results, warning=warning), 200
+        return dict(results=results), 200
+
+
+class ProjectConflict(Exception):
+    pass
+
+
+def update_task_projects(task, ids, catalog):
+    fundings = [dict(uuid=key, code=catalog.get(key, ('', ''))[0],
+                     name=catalog.get(key, ('', ''))[1]) for key in ids]
+    parents = {key for parent in task.get('parents', []) for key in current_projects(parent)}
+    task.update(projectConsumer=ids, consumer_uuids=ids, consumer_uuid=ids[0] if ids else None,
+                fundings=fundings, funding_code=fundings[0]['code'] if ids else '',
+                funding_name=fundings[0]['name'] if ids else '',
+                funding_mismatch=bool(task.get('parents')) and not set(ids).issubset(parents))
+
+
+def save_transfer_cache():
+    temp = _pickle_path.with_suffix('.transfer.tmp')
+    try:
+        with temp.open('wb') as stream:
+            pickle.dump(tasks, stream)
+        temp.replace(_pickle_path)
+    except OSError:
+        return 'Не удалось сохранить локальную копию. Обновите данные из Сферы.'
+
+
+@app.get('/task-transfer/history')
+def transfer_history():
+    with history_db() as db:
+        batches = db.execute("""SELECT b.*, count(*) AS total,
+            sum(e.state IN ('moved','restored')) AS moved, sum(e.state='restored') AS restored
+            FROM batches b JOIN entries e ON b.id=e.batch GROUP BY b.id ORDER BY b.id DESC""").fetchall()
+    return render_template('transfer_history.html', batches=batches)
+
+
+@app.route('/task-transfer/history/<int:batch_id>', methods=['GET', 'POST'])
+def transfer_detail(batch_id):
+    preview = request.method == 'POST'
+    with history_db() as db:
+        batch = db.execute('SELECT * FROM batches WHERE id=?', (batch_id,)).fetchone()
+        if not batch:
+            return 'Перенос не найден', 404
+        entries = [dict(row) for row in db.execute('SELECT * FROM entries WHERE batch=? ORDER BY rowid', (batch_id,))]
+    catalog = transfer_catalog()
+    error = None
+    if preview:
+        try:
+            token = get_sfera_token()
+        except Exception:
+            error = 'Не удалось авторизоваться в Сфере'
+    for entry in entries:
+        previous = json.loads(entry['previous'])
+        entry['previous_names'] = [ ' '.join(filter(None, catalog.get(key, ()))) or key for key in previous]
+        if preview and not error and entry['state'] == 'moved':
+            entry['check'] = check_rollback(entry['number'], batch['target'], token)
+    return render_template('transfer_history.html', batch=batch, entries=entries, preview=preview, error=error)
+
+
+def check_rollback(number, target, token):
+    try:
+        if live_task_projects(number, token) == [target]:
+            return ''
+        return 'Конфликт: проекты изменились в Сфере'
+    except Exception:
+        return 'Не удалось проверить проекты в Сфере'
+
+
+@app.post('/task-transfer/history/<int:batch_id>/rollback')
+def rollback_transfer(batch_id):
+    numbers = request.get_json()
+    if not isinstance(numbers, list) or not numbers or not all(isinstance(n, str) for n in numbers):
+        return jsonify(error='Нет задач для отката'), 400
+    with transfer_lock, history_db() as db:
+        batch = db.execute('SELECT * FROM batches WHERE id=?', (batch_id,)).fetchone()
+        if not batch:
+            return jsonify(error='Перенос не найден'), 404
         try:
             token = get_sfera_token()
         except Exception:
             return jsonify(error='Не удалось авторизоваться в Сфере'), 502
-        results = {}
-        code, name = catalog[project]
-        for number, expected in selected.items():
-            task = by_number.get(number)
-            if task is None or current_projects(task) != expected:
-                results[number] = 'Выборка изменилась. Обновите страницу.'
+        catalog = transfer_catalog()
+        by_number = {t['number']: t for t in tasks}
+        changed = False
+        for number in dict.fromkeys(numbers):
+            entry = db.execute("SELECT previous FROM entries WHERE batch=? AND number=? AND state='moved'",
+                               (batch_id, number)).fetchone()
+            if not entry:
                 continue
-            if expected != [project]:
+            ids = json.loads(entry['previous'])
+            error = check_rollback(number, batch['target'], token)
+            if not error:
                 try:
-                    replace_task_project(number, project, token)
-                except Exception:
-                    results[number] = 'Сфера не подтвердила перенос'
-                    continue
-                parent_ids = {key for parent in task.get('parents', []) for key in current_projects(parent)}
-                task.update(projectConsumer=[project], consumer_uuids=[project], consumer_uuid=project,
-                            funding_code=code, funding_name=name,
-                            fundings=[dict(uuid=project, code=code, name=name)],
-                            funding_mismatch=bool(task.get('parents')) and project not in parent_ids)
-            results[number] = None
-        if any(value is None for value in results.values()):
-            temp = _pickle_path.with_suffix('.transfer.tmp')
-            try:
-                with temp.open('wb') as stream:
-                    pickle.dump(tasks, stream)
-                temp.replace(_pickle_path)
-            except OSError:
-                return jsonify(results=results, warning='Не удалось сохранить локальную копию. Обновите данные из Сферы.')
-        return jsonify(results=results)
+                    set_task_projects(number, ids, token)
+                except Exception as exc:
+                    error = transfer_error(exc)
+            record(db, batch_id, number, 'moved' if error else 'restored', error)
+            if not error and number in by_number:
+                update_task_projects(by_number[number], ids, catalog)
+                changed = True
+        warning = save_transfer_cache() if changed else None
+    return jsonify(warning=warning)
 
 
 @app.route('/project-report')

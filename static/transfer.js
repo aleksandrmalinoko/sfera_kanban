@@ -30,7 +30,10 @@ function picker(id, values, title, placeholder, single=false) {
         if (box.checked) choices.add(value); else choices.delete(value);
         const first = [...choices][0];
         const summary = choices.size ? title(first) : placeholder;
-        el(id+'-value').textContent = summary + (choices.size > 1 ? '  +' + (choices.size-1) : '');
+        el(id+'-value').textContent = summary;
+        const extra = el(id+'-extra');
+        extra.hidden = choices.size < 2;
+        extra.textContent = extra.hidden ? '' : '+' + (choices.size-1);
         trigger.title = [...choices].map(title).join(', ');
         if (single) { closePickers(); trigger.focus(); counts(); }
         else { selected.clear(); render(); }
@@ -59,8 +62,13 @@ const people = picker('assignee',()=>sorted(rows.map(r=>r.assignee || '')),v=>v 
 const sources = picker('source',()=>['-', ...[...new Set(rows.flatMap(r=>r.projects))].sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru'))],v=>v==='-'?'Без проекта':projectName(v),'Все проекты');
 const systems = picker('systems',()=>sorted(rows.flatMap(r=>r.systems)),v=>v,'Все системы');
 const target = picker('target',()=>Object.keys(projects).sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru')),projectName,'Выберите проект',true);
+const daysFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 4});
 function counts() {
   el('found').textContent = 'Найдено задач: '+visible.length;
+  if (selected.size) {
+    const seconds = visible.reduce((sum, row) => sum + (selected.has(row.number) ? row.seconds : 0), 0);
+    el('found').textContent += '　 Выбрано: '+selected.size+' · '+daysFormat.format(seconds / 28800)+' чел.-дн.';
+  }
   el('count').textContent = 'Выбрано задач: '+selected.size;
   document.querySelector('.actions').hidden = !selected.size;
   el('all').checked = visible.length > 0 && selected.size === visible.length;
@@ -82,7 +90,13 @@ function render() {
     box.setAttribute('aria-label','Выбрать '+row.number);
     box.onchange=()=>{ if (box.checked) selected.add(row.number); else selected.delete(row.number); counts(); };
     tr.insertCell().append(box);
-    for (const value of [row.number,row.name,row.assignee,row.systems.join(', '),row.projects.map(projectName).join(', ') || 'Без проекта']) tr.insertCell().textContent=value;
+    const link = document.createElement('a');
+    link.href = row.url;
+    link.textContent = row.number;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    tr.insertCell().append(link);
+    for (const value of [row.name,row.assignee,row.systems.join(', '),row.projects.map(projectName).join(', ') || 'Без проекта']) tr.insertCell().textContent=value;
   }
   el('empty').hidden=!!visible.length; counts();
 }
@@ -123,16 +137,69 @@ el('dialog').onclose=()=>{ if (pending) {pending=null; lock(false); el('move').f
 el('confirm').onclick=async()=>{
   if (!pending) return;
   const {payload,batch}=pending; pending=null; el('dialog').close();
-  el('outcome').textContent='Идёт перенос…';
-  try {
-    const data=await post(location.pathname,payload), messages=[];
-    for (const row of batch) {
-      const error=data.results[row.number];
-      if (error === null) { row.projects=[payload.project]; selected.delete(row.number); }
-      messages.push(row.number+' — '+(error || 'перенесена'));
+  const byNumber = new Map(batch.map(row => [row.number,row]));
+  const events = el('events');
+  events.replaceChildren();
+  el('journal').open = false;
+  el('progress').hidden = false;
+  el('last-error').hidden = true;
+  el('outcome').textContent = '';
+  el('phase').textContent = 'Подготовка переноса…';
+  el('progress').scrollIntoView({block:'nearest'});
+  let processed = 0, failed = 0, unchanged = 0, ended = false;
+  function totals() {
+    el('totals').textContent = `Обработано ${processed} из ${batch.length} · Успешно ${processed-failed-unchanged} · Ошибок ${failed}`
+      + (unchanged ? ' · Без изменений '+unchanged : '');
+  }
+  function log(time, message) {
+    const follow = events.scrollHeight - events.clientHeight - events.scrollTop < 4;
+    const li = document.createElement('li');
+    li.textContent = time+'  '+message;
+    events.append(li);
+    if (follow && el('journal').open) events.scrollTop = events.scrollHeight;
+  }
+  function onEvent(event) {
+    if (event.kind === 'current') {
+      el('phase').textContent = 'Переносим '+event.number+'…';
+    } else if (event.kind === 'result') {
+      processed++;
+      if (event.error) {
+        failed++;
+        el('last-error').textContent = 'Последняя ошибка: '+event.number+' — '+event.error;
+        el('last-error').hidden = false;
+      } else {
+        if (event.unchanged) unchanged++;
+        byNumber.get(event.number).projects = [payload.project];
+        selected.delete(event.number);
+      }
+      log(event.time,event.number+' — '+(event.error || (event.unchanged ? 'проект уже установлен' : 'перенесена')));
+      totals();
+    } else if (event.kind === 'end') {
+      ended = true;
+      el('phase').textContent = event.error ? 'Перенос прерван' : failed ? 'Завершено с ошибками' : 'Перенос завершён';
+      el('outcome').textContent = event.error || event.warning || '';
+      log(event.time,el('phase').textContent+' '+el('outcome').textContent);
     }
-    el('outcome').textContent=messages.concat(data.warning || []).join('\n');
-  } catch(error) { el('outcome').textContent=error.message+' Загрузите актуальные данные перед повтором.'; }
-  finally { lock(false); }
+  }
+  totals();
+  try {
+    const response = await fetch(location.pathname+'?progress=1',{
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+    });
+    if (!response.ok) throw new Error('HTTP '+response.status);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    while (!ended) {
+      const {value,done} = await reader.read();
+      if (done) throw new Error('Поток журнала прерван');
+      const lines = (buffer+value).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) onEvent(JSON.parse(line));
+    }
+  } catch(error) {
+    el('phase').textContent = 'Итог переноса не подтверждён';
+    el('outcome').textContent = error.message+'. Обновите данные из Сферы перед повтором.';
+    log(new Date().toLocaleTimeString('ru-RU'),el('outcome').textContent);
+  } finally { lock(false); }
 };
 render();

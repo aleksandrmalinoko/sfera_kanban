@@ -2,16 +2,21 @@
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Перенос задач</title><link rel="stylesheet" href="{{ url_for('static',filename='transfer.css') }}">
 </head><body><main>
-<a href="{{ url_for('kanban') }}">‹ Доска</a><h1>Перенос задач</h1>
+<a href="{{ url_for('kanban') }}">‹ Доска</a> · <a href="{{ url_for('transfer_history') }}" target="_blank" rel="noopener">История переносов</a><h1>Перенос задач</h1>
 {% macro picker(id,title) %}
 <div class="picker" id="{{ id }}"><span id="{{ id }}-title">{{ title }}</span>
-<button class="trigger" type="button" aria-expanded="false" aria-controls="{{ id }}-panel" aria-labelledby="{{ id }}-title {{ id }}-value"><span id="{{ id }}-value"></span><b aria-hidden="true">⌄</b></button>
+<button class="trigger" type="button" aria-expanded="false" aria-controls="{{ id }}-panel" aria-labelledby="{{ id }}-title {{ id }}-value {{ id }}-extra"><span class="choice-label" id="{{ id }}-value"></span><span class="choice-extra" id="{{ id }}-extra" hidden></span><b aria-hidden="true">⌄</b></button>
 <div class="panel" id="{{ id }}-panel" hidden><input type="search" placeholder="Поиск" aria-label="Поиск в списке «{{ title }}»"><div class="options"></div></div></div>
 {% endmacro %}
 <section class="filters card" aria-label="Фильтры">
 <label class="search">Название задачи<input id="search" type="search" placeholder="Поиск по названию"></label>
 {{ picker('assignee','Исполнители') }}{{ picker('source','Текущие проекты') }}{{ picker('systems','Системы') }}</section>
 <h2 id="found" aria-live="polite"></h2>
+<section class="card transfer-progress" id="progress" aria-label="Ход переноса" hidden>
+<div role="status"><strong id="phase"></strong> <span id="totals"></span></div>
+<p id="last-error" hidden></p>
+<details id="journal"><summary>Журнал переноса</summary><ul id="events"></ul></details>
+</section>
 <p id="outcome" role="status"></p>
 <div class="table-wrap card"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Выбрать все найденные задачи"></th>
 <th>Номер</th><th>Название</th><th>Исполнитель</th><th>Системы</th><th>Текущий проект</th></tr></thead><tbody></tbody></table>

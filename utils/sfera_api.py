@@ -291,13 +291,42 @@ def get_sfera_token(progress_callback=None):
 
 
 def project_change_request(number, project):
+    return _project_list_request(number, [project])
+
+
+def _project_list_request(number, projects):
     from urllib.parse import quote
     return dict(method="PATCH", url=f"{TASK_URL}/{quote(str(number), safe='')}",
-                headers={"Content-Type": "application/json"}, json={"projectConsumer": [project]})
+                headers={"Content-Type": "application/json"}, json={"projectConsumer": projects})
+
+
+def live_task_projects(number, token):
+    from urllib.parse import urlencode
+    query = urlencode(dict(attributes='number,projectConsumer', query=f"number = '{number}'"))
+    response = _request_with_retries('GET', f"{BASE_URL}/app/tasks/api/v1/entity-views?{query}",
+                                     headers={'Authorization': f'Bearer {token}'}, verify=False)
+    response.raise_for_status()
+    rows = response.json()['content']
+    if len(rows) != 1 or rows[0].get('number') != number:
+        raise ValueError('Не удалось проверить задачу')
+    raw = rows[0]['projectConsumer']
+    items = raw if isinstance(raw, list) else ([] if raw is None else [raw])
+    projects = []
+    for item in items:
+        ids = _extract_consumer_uuids([item])
+        if not ids:
+            raise ValueError('Не удалось проверить проект')
+        if ids[0] not in projects:
+            projects.append(ids[0])
+    return projects
 
 
 def replace_task_project(number, project, token):
-    spec = project_change_request(number, project)
+    set_task_projects(number, [project], token)
+
+
+def set_task_projects(number, projects, token):
+    spec = _project_list_request(number, projects)
     spec["headers"]["Authorization"] = f"Bearer {token}"
     response = requests.request(**spec, verify=False, timeout=REQUEST_TIMEOUT_SECONDS)
     response.raise_for_status()

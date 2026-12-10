@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>История переносов</title><link rel="stylesheet" href="{{ url_for('static',filename='transfer.css') }}"></head>
+<body><main><a href="{{ url_for('transfer_page') }}">‹ Перенос задач</a>
+{% if batch %} · <a href="{{ url_for('transfer_history') }}">Все переносы</a>{% endif %}
+<h1>{{ 'Предпросмотр отката' if preview else 'История переносов' }}</h1>
+{% if batch %}
+<h2>{{ batch.created }} → {{ batch.title }}</h2>
+{% set states = dict(pending='Результат не подтверждён', moved='Перенесена', unchanged='Без изменений', failed='Ошибка переноса', restored='Откат выполнен') %}
+<div class="table-wrap card"><table><thead><tr><th>Задача</th><th>Проекты до переноса</th><th>Результат</th></tr></thead><tbody>
+{% for e in entries %}<tr><td>{{ e.number }}</td><td>{{ e.previous_names|join(', ') or 'Без проекта' }}</td><td>
+{{ states[e.state] }}{% if e.note %} · {{ e.note }}{% endif %}
+{% if e.check is defined %} · {{ e.check or 'Готова к откату' }}{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if preview %}
+{% set ready = entries|selectattr('check','defined')|selectattr('check','equalto','')|map(attribute='number')|list %}
+<p role="status" id="status">{{ error or '' }}</p>
+{% if ready %}<button class="primary" id="apply">Подтвердить откат ({{ ready|length }})</button>
+<script>
+document.getElementById('apply').onclick=async function(){
+  this.disabled=true;
+  const status=document.getElementById('status');
+  status.textContent='Выполняется откат…';
+  try {
+    const response=await fetch({{ url_for('rollback_transfer', batch_id=batch.id)|tojson }},{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({{ ready|tojson }})});
+    const result=await response.json();
+    if (!response.ok) throw new Error(result.error);
+    if (result.warning) window.alert(result.warning);
+    location.replace({{ url_for('transfer_detail', batch_id=batch.id)|tojson }});
+  } catch(error) { status.textContent=error.message+'. Откройте историю и проверьте результаты перед повтором.'; }
+};
+</script>{% elif not error %}<p>Нет задач, доступных для отката.</p>{% endif %}
+{% elif entries|selectattr('state','equalto','moved')|list %}<form method="post"><button>Подготовить откат</button></form>{% endif %}
+{% elif batches %}<div class="table-wrap card"><table><thead><tr><th>Дата</th><th>Проект назначения</th><th>Перенесено</th><th>Возвращено</th><th></th></tr></thead><tbody>
+{% for b in batches %}<tr><td>{{ b.created }}</td><td>{{ b.title }}</td><td>{{ b.moved }} из {{ b.total }}</td><td>{{ b.restored }}</td><td><a href="{{ url_for('transfer_detail',batch_id=b.id) }}">Подробности</a></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p>Сохранённых переносов пока нет.</p>{% endif %}
+</main></body></html>
