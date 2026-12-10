@@ -237,6 +237,18 @@
                       {% endfor %}
                     </ul>
                   {% endif %}
+                  {% if show_mismatch and current_projects(parent) %}
+                    <div>
+                      <button type="button" class="apply-parent-funding"
+                        data-url="{{ url_for('apply_parent_funding', number=task.number) }}"
+                        data-parent="{{ parent.number }}"
+                        data-target='{{ current_projects(parent)|tojson }}'
+                        data-expected='{{ current_projects(task)|tojson }}'>
+                        Применить {{ parent_fundings|map(attribute='code')|join(', ') }} к задаче
+                      </button>
+                      <span role="status"></span>
+                    </div>
+                  {% endif %}
                 </div>
               {% endif %}
             </li>
@@ -423,6 +435,31 @@
     </div>
   </div>
   <script>
+    document.addEventListener('click', async event => {
+      const button = event.target.closest('.apply-parent-funding');
+      if (!button) return;
+      const status = button.nextElementSibling;
+      button.disabled = true;
+      status.textContent = 'Сохранение…';
+      try {
+        const response = await fetch(button.dataset.url, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            parent: button.dataset.parent,
+            expected: JSON.parse(button.dataset.expected),
+            target: JSON.parse(button.dataset.target)
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        if (result.warning) window.alert(result.warning);
+        window.location.reload();
+      } catch (error) {
+        status.textContent = error.message || 'Не удалось сохранить изменение';
+        button.disabled = false;
+      }
+    });
     const sidebar = document.getElementById('sidebar');
     const menuButton = document.querySelector('.menu-button');
     let descriptionId = 0;

@@ -453,6 +453,7 @@ def kanban():
 
     return render_template(
         'kanban.html',
+        current_projects=current_projects,
         grouped_tasks=grouped_tasks,
         grouped_systems=grouped_systems,
         grouped_funding=grouped_funding,
@@ -570,6 +571,39 @@ def transfer_catalog():
 
 def current_projects(task):
     return task.get('consumer_uuids') or ([task['consumer_uuid']] if task.get('consumer_uuid') else [])
+
+
+@app.post('/tasks/<number>/apply-parent-funding')
+def apply_parent_funding(number):
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify(error='Некорректный запрос'), 400
+    with transfer_lock:
+        task = next((t for t in tasks if t['number'] == number), None)
+        if projects_loading or not task or not task.get('funding_mismatch'):
+            return jsonify(error='Данные изменились. Обновите карточку.'), 409
+        parent = next((p for p in task.get('parents', [])
+                       if p['number'] == data.get('parent')), None)
+        target = current_projects(parent) if parent else []
+        expected = current_projects(task)
+        if not target or target != data.get('target') or expected != data.get('expected'):
+            return jsonify(error='Источники изменились. Обновите карточку.'), 409
+        catalog = transfer_catalog()
+        try:
+            token = get_sfera_token()
+            if (set(live_task_projects(parent['number'], token)) != set(target)
+                    or set(live_task_projects(number, token)) != set(expected)):
+                return jsonify(error='Источники изменились в Сфере. Обновите данные.'), 409
+            set_task_projects(number, target, token)
+        except Exception as exc:
+            return jsonify(error=transfer_error(exc)), 502
+        update_task_projects(task, target, catalog)
+        for child in tasks:
+            for linked in child.get('parents') or []:
+                if linked['number'] == number:
+                    update_task_projects(linked, target, catalog)
+                    update_task_projects(child, current_projects(child), catalog)
+        return jsonify(warning=save_transfer_cache())
 
 
 @app.get('/task-transfer')
