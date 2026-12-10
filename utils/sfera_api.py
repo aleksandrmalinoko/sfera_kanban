@@ -12,6 +12,7 @@ import urllib3
 from requests import RequestException
 from threading import Thread
 from utils.app_config import (
+    CACHE_PROJECTS_ENABLED,
     DEFAULT_AREA,
     REQUEST_RETRIES,
     REQUEST_TIMEOUT_SECONDS,
@@ -30,6 +31,14 @@ TASK_URL = f"{BASE_URL}/app/tasks/api/v1/entities"
 LOGIN_URL = f"{BASE_URL}/api/auth/login"
 FUNDING_CACHE_DB = RESOURCE_DIR / "funding_cache.db"
 FUNDING_CACHE_LOCK = threading.Lock()
+PARENT_PROJECT_TTL = 300
+# Each shard owns its entries. Concurrent loads of the same parent share one request.
+_PARENT_CACHES = [(threading.Lock(), {}) for _ in range(64)]
+
+
+def _parent_cache(number):
+    return _PARENT_CACHES[hash(number) % len(_PARENT_CACHES)]
+
 sfera_attributes = ['number', 'name', 'description', 'relations', 'status', 'assignee', 'systems', 'dueDate', 'estimation', 'label', 'parent', 'projectConsumer']
 atributes = ''
 for atr in sfera_attributes[:-1]:
@@ -65,7 +74,7 @@ def _load_funding_cache_from_db() -> Dict[str, Tuple[str, str]]:
         try:
             conn = sqlite3.connect(FUNDING_CACHE_DB)
             cursor = conn.cursor()
-            cursor.execute("SELECT uuid, code, name FROM funding_cache")
+            cursor.execute("SELECT uuid, code, name FROM funding_cache WHERE code != '' AND name != ''")
             for row in cursor.fetchall():
                 cache[row[0]] = (row[1], row[2])
             conn.close()
@@ -150,23 +159,19 @@ def _request_task_project_consumers(number: str, token: str) -> List[str]:
     у поля `parent` не всегда совпадает с area самой задачи (и не всегда
     приходит), а номер задачи уникален в системе.
     """
-    sfera_query = f"number%20%3D%20%27{number}%27"
-    url = (
-        f"{BASE_URL}/app/tasks/api/v1/entity-views"
-        f"?attributes=number%2CprojectConsumer&query={sfera_query}"
-    )
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json"
-    }
-    try:
-        response = _request_with_retries("GET", url, headers=headers, verify=False)
-        content = response.json().get('content', [])
-        if content:
-            return _extract_consumer_uuids(content[0].get('projectConsumer'))
-    except Exception:
-        pass
-    return []
+    if not CACHE_PROJECTS_ENABLED:
+        return live_task_projects(number, token)
+    lock, entries = _parent_cache(number)
+    with lock:
+        now = time.monotonic()
+        cached = entries.get(number)
+        if cached and cached[0] > now:
+            return list(cached[1])
+        projects = live_task_projects(number, token)
+        if len(entries) >= 256:
+            entries.pop(next(iter(entries)))
+        entries[number] = (time.monotonic() + PARENT_PROJECT_TTL, tuple(projects))
+        return projects
 
 
 def _get_funding_info_cached(
@@ -219,7 +224,7 @@ def _get_funding_info_cached(
                 new_records[uuid] = ("", "")
 
     # 4. Обновляем кэш и результат
-    _save_funding_to_cache(new_records)
+    _save_funding_to_cache({uuid: record for uuid, record in new_records.items() if all(record)})
     result.update(new_records)
 
     return result
@@ -330,6 +335,9 @@ def set_task_projects(number, projects, token):
     spec["headers"]["Authorization"] = f"Bearer {token}"
     response = requests.request(**spec, verify=False, timeout=REQUEST_TIMEOUT_SECONDS)
     response.raise_for_status()
+    lock, entries = _parent_cache(str(number))
+    with lock:
+        entries.pop(str(number), None)
 
 
 def get_pagination(token, sfera_query, progress_callback=None):
@@ -518,7 +526,31 @@ def _generate_tasks_by_query(
             if on_progress:
                 on_progress(len(tasks_list), total_tasks)
 
-    # Сохраняем в pickle сразу (с placeholder-значениями ⏳)
+    def apply_projects(record, catalog, pending=False):
+        fundings = []
+        for uuid in record.get("consumer_uuids") or []:
+            code, name = catalog.get(uuid, ("", ""))
+            fundings.append({
+                "uuid": uuid,
+                "code": code or ("⏳" if pending else "Без источника"),
+                "name": name or ("…" if pending else ""),
+            })
+        record.update(fundings=fundings,
+                      funding_code=fundings[0]["code"] if fundings else "",
+                      funding_name=fundings[0]["name"] if fundings else "")
+
+    cached = _load_funding_cache_from_db() if all_consumer_uuids else {}
+    for task in tasks_list:
+        apply_projects(task, cached, pending=True)
+    missing = all_consumer_uuids.difference(cached)
+
+    def load_task_projects():
+        catalog = dict(cached)
+        catalog.update(_get_funding_info_cached(list(missing), token, progress_callback))
+        for task in tasks_list:
+            apply_projects(task, catalog)
+        return catalog
+
     with open('tasks_dict.pickle', 'wb') as f:
         pickle.dump(tasks_list, f)
 
@@ -551,25 +583,29 @@ def _generate_tasks_by_query(
                         continue
                     parents_to_resolve.append(p_number)
 
-            # 3. Запрашиваем consumer_uuids недостающих родителей параллельно.
-            parent_uuids_by_number: Dict[str, List[str]] = {}
-            if parents_to_resolve:
-                _notify(
-                    progress_callback,
-                    f"Загрузка проектов родительских задач: {len(parents_to_resolve)}",
-                )
-                max_workers = min(8, len(parents_to_resolve))
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    futures = {
-                        executor.submit(_request_task_project_consumers, p_number, token): p_number
-                        for p_number in parents_to_resolve
-                    }
-                    for future in as_completed(futures):
-                        p_number = futures[future]
-                        try:
-                            parent_uuids_by_number[p_number] = future.result() or []
-                        except Exception:
-                            parent_uuids_by_number[p_number] = []
+            with ThreadPoolExecutor(max_workers=1) as task_loader:
+                task_future = task_loader.submit(load_task_projects) if missing else None
+                # 3. Запрашиваем consumer_uuids недостающих родителей параллельно.
+                parent_uuids_by_number: Dict[str, List[str]] = {}
+                if parents_to_resolve:
+                    _notify(
+                        progress_callback,
+                        f"Загрузка проектов родительских задач: {len(parents_to_resolve)}",
+                    )
+                    max_workers = min(8, len(parents_to_resolve))
+                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                        futures = {
+                            executor.submit(_request_task_project_consumers, p_number, token): p_number
+                            for p_number in parents_to_resolve
+                        }
+                        for future in as_completed(futures):
+                            p_number = futures[future]
+                            try:
+                                parent_uuids_by_number[p_number] = future.result() or []
+                            except Exception:
+                                parent_uuids_by_number[p_number] = []
+
+                funding_info = task_future.result() if task_future else dict(cached)
 
             # 4. Проставляем consumer_uuids каждому parent и собираем общий список UUID.
             all_uuids = set(all_consumer_uuids)
@@ -589,45 +625,15 @@ def _generate_tasks_by_query(
                     for uuid in parent_uuids:
                         all_uuids.add(uuid)
 
-            # 5. Подтягиваем код и название проекта для всех UUID (задачи + родители).
-            funding_info = _get_funding_info_cached(
-                list(all_uuids),
-                token=token,
-                progress_callback=progress_callback,
-            )
-
-            def fundings_for(uuids: List[str]) -> List[dict]:
-                result = []
-                for uuid in uuids:
-                    code, name = funding_info.get(uuid, ("", ""))
-                    result.append({
-                        "uuid": uuid,
-                        "code": code or "Без источника",
-                        "name": name or "",
-                    })
-                return result
-
-            # 6. Раскидываем funding по задачам и родителям, считаем mismatch.
+            funding_info.update(_get_funding_info_cached(
+                list(all_uuids.difference(all_consumer_uuids)), token, progress_callback
+            ))
             for task in tasks_list:
-                task_uuids = list(task.get("consumer_uuids") or [])
-                task["fundings"] = fundings_for(task_uuids)
-                if task["fundings"]:
-                    task["funding_code"] = task["fundings"][0]["code"]
-                    task["funding_name"] = task["fundings"][0]["name"]
-                else:
-                    task["funding_code"] = ""
-                    task["funding_name"] = ""
-
+                task_uuids = task.get("consumer_uuids") or []
                 parent_uuids_union: set = set()
                 for parent in task.get("parents") or []:
                     p_uuids = list(parent.get("consumer_uuids") or [])
-                    parent["fundings"] = fundings_for(p_uuids)
-                    if parent["fundings"]:
-                        parent["funding_code"] = parent["fundings"][0]["code"]
-                        parent["funding_name"] = parent["fundings"][0]["name"]
-                    else:
-                        parent["funding_code"] = ""
-                        parent["funding_name"] = ""
+                    apply_projects(parent, funding_info)
                     parent_uuids_union.update(p_uuids)
 
                 # Рассогласование: у задачи есть источники и хоть один из них

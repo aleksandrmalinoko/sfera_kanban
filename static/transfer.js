@@ -63,12 +63,56 @@ const sources = picker('source',()=>['-', ...[...new Set(rows.flatMap(r=>r.proje
 const systems = picker('systems',()=>sorted(rows.flatMap(r=>r.systems)),v=>v,'Все системы');
 const target = picker('target',()=>Object.keys(projects).sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru')),projectName,'Выберите проект',true);
 const daysFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 4});
-function counts() {
-  el('found').textContent = 'Найдено задач: '+visible.length;
-  if (selected.size) {
-    const seconds = visible.reduce((sum, row) => sum + (selected.has(row.number) ? row.seconds : 0), 0);
-    el('found').textContent += '　 Выбрано: '+selected.size+' · '+daysFormat.format(seconds / 28800)+' чел.-дн.';
+const secondsPerDay = 28800;
+const effort = row => Math.max(0, Math.round(Number(row.seconds) || 0));
+const formatDays = seconds => daysFormat.format(seconds / secondsPerDay);
+function goalSeconds() {
+  return Number(el('day-goal').value.trim().replace(',', '.')) * secondsPerDay;
+}
+
+// Keep one predecessor for each reachable sum below the goal. A sum above
+// the goal can only get farther away when another positive estimate is added.
+function closestTasks(candidates, goal) {
+  const rated = candidates.filter(row => effort(row) > 0);
+  if (rated.reduce((total,row) => total + effort(row), 0) <= goal) return rated;
+  const paths = new Map([[0, null]]);
+  let best = 0, bestPath = null;
+  for (const row of rated) {
+    const seconds = effort(row);
+    for (const [sum, path] of Array.from(paths)) {
+      const next = sum + seconds;
+      if (paths.has(next)) continue;
+      const distance = Math.abs(next - goal);
+      const bestDistance = Math.abs(best - goal);
+      if (distance < bestDistance || (distance === bestDistance && next < best)) {
+        best = next;
+        bestPath = {row, path};
+      }
+      if (next < goal) paths.set(next, {row, path});
+      if (best === goal) break;
+    }
+    if (best === goal) break;
   }
+  const picked = [];
+  for (let node = bestPath; node; node = node.path) picked.push(node.row);
+  return picked;
+}
+function counts() {
+  const total = visible.reduce((sum,row) => sum + effort(row), 0);
+  const seconds = visible.reduce((sum,row) => sum + (selected.has(row.number) ? effort(row) : 0), 0);
+  el('found').textContent = 'Найдено задач: '+visible.length+' · '+formatDays(total)+' ч.д.';
+  const goal = goalSeconds();
+  const valid = el('day-goal').validity.valid && Number.isFinite(goal) && goal > 0;
+  let result = 'Выбрано задач: '+selected.size+' · '+formatDays(seconds)+' ч.д.';
+  if (valid) {
+    const delta = seconds - goal;
+    result += Math.abs(delta) < 1e-8 ? ' · точно по цели' :
+      (delta > 0 ? ' · сверх цели ' : ' · до цели ') + formatDays(Math.abs(delta))+' ч.д.';
+  }
+  el('found').classList.toggle('has-selection', selected.size > 0);
+  if (selected.size) el('found').textContent += '　' + result;
+  el('day-result').textContent = result;
+  el('pick-days').disabled = busy || !valid || !visible.length;
   el('count').textContent = 'Выбрано задач: '+selected.size;
   document.querySelector('.actions').hidden = !selected.size;
   el('all').checked = visible.length > 0 && selected.size === visible.length;
@@ -96,14 +140,24 @@ function render() {
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     tr.insertCell().append(link);
-    for (const value of [row.name,row.assignee,row.systems.join(', '),row.projects.map(projectName).join(', ') || 'Без проекта']) tr.insertCell().textContent=value;
+    for (const value of [row.name,row.assignee,row.systems.join(', '),row.projects.map(projectName).join(', ') || 'Без проекта',effort(row) ? formatDays(effort(row)) : '—']) tr.insertCell().textContent=value;
   }
   el('empty').hidden=!!visible.length; counts();
 }
+el('day-goal').oninput = counts;
+el('day-picker').onsubmit = event => {
+  event.preventDefault();
+  if (el('pick-days').disabled) return;
+  const picked = closestTasks(visible, goalSeconds());
+  selected.clear();
+  picked.forEach(row => selected.add(row.number));
+  render();
+};
 el('search').oninput=()=>{ selected.clear(); render(); };
 el('all').onchange=()=>{ selected.clear(); if (el('all').checked) visible.forEach(r=>selected.add(r.number)); render(); };
 function lock(value) {
   busy=value;
+  el('day-picker').inert=value;
   document.querySelector('.filters').inert=value;
   document.querySelector('.actions').inert=value;
   render();

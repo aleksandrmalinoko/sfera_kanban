@@ -12,6 +12,12 @@
 <label class="search">Название задачи<input id="search" type="search" placeholder="Поиск по названию"></label>
 {{ picker('assignee','Исполнители') }}{{ picker('source','Текущие проекты') }}{{ picker('systems','Системы') }}</section>
 <h2 id="found" aria-live="polite"></h2>
+<form id="day-picker" class="card day-picker">
+<label for="day-goal">Нужно перенести, ч.д.</label>
+<input id="day-goal" type="text" inputmode="decimal" pattern="[0-9]+([.,][0-9]+)?" required>
+<button id="pick-days" type="submit">Подобрать</button>
+<output id="day-result" aria-live="polite"></output>
+</form>
 <section class="card transfer-progress" id="progress" aria-label="Ход переноса" hidden>
 <div role="status"><strong id="phase"></strong> <span id="totals"></span></div>
 <p id="last-error" hidden></p>
@@ -19,7 +25,7 @@
 </section>
 <p id="outcome" role="status"></p>
 <div class="table-wrap card"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Выбрать все найденные задачи"></th>
-<th>Номер</th><th>Название</th><th>Исполнитель</th><th>Системы</th><th>Текущий проект</th></tr></thead><tbody></tbody></table>
+<th>Номер</th><th>Название</th><th>Исполнитель</th><th>Системы</th><th>Текущий проект</th><th>Ч.д.</th></tr></thead><tbody></tbody></table>
 <p id="empty" hidden>По этим условиям задач нет.</p></div>
 <section class="actions card" hidden><strong id="count"></strong>{{ picker('target','Новый проект') }}<button class="primary" id="move" disabled>Перенести…</button></section>
 <dialog id="dialog" aria-labelledby="heading"><h2 id="heading"></h2><p id="description"></p><strong>Запросы к Сфере</strong><pre id="requests"></pre>

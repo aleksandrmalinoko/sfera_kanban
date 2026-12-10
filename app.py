@@ -223,7 +223,7 @@ def query_page():
 def get_projects_status():
     with projects_loading_lock:
         loading = projects_loading
-    return jsonify({"loading": loading})
+    return jsonify({"loading": loading, "task_projects_pending": loading and _task_projects_pending()})
 
 
 @app.route('/api/v1/fetch-project-cache', methods=['GET'])
@@ -434,8 +434,15 @@ def refresh_tasks():
         return jsonify({'ok': False, 'error': f'Ошибка обновления задач: {exc}'}), 500
 
 
+def _task_projects_pending():
+    return any(project.get("code") == "⏳" for task in tasks for project in task.get("fundings") or [])
+
+
 @app.route('/kanban')
 def kanban():
+    with projects_loading_lock:
+        loading = projects_loading
+    pending = loading and _task_projects_pending()
     grouped_tasks = group_tasks_by_assignee(tasks)
     grouped_systems = group_tasks_by_system(tasks)
     grouped_funding = group_tasks_by_funding(tasks)
@@ -444,9 +451,6 @@ def kanban():
     grouped_systems = sort_systems(grouped_systems)
     grouped_funding = sort_funding(grouped_funding)
 
-    with projects_loading_lock:
-        loading = projects_loading
-
     return render_template(
         'kanban.html',
         grouped_tasks=grouped_tasks,
@@ -454,6 +458,7 @@ def kanban():
         grouped_funding=grouped_funding,
         label_to_match=label_to_match,
         projects_loading=loading,
+        task_projects_pending=pending,
         sfera_base_url=SFERA_BASE_URL.rstrip('/'),
     )
 
