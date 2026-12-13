@@ -231,7 +231,7 @@ def _get_funding_info_cached(
 
 
 
-def _request_with_retries(method, url, *, progress_callback=None, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs):
+def _request_with_retries(method, url, *, progress_callback=None, stop_on_overload=False, timeout=REQUEST_TIMEOUT_SECONDS, **kwargs):
     last_error = None
     for attempt in range(1, REQUEST_RETRIES + 1):
         try:
@@ -239,6 +239,8 @@ def _request_with_retries(method, url, *, progress_callback=None, timeout=REQUES
             response.raise_for_status()
             return response
         except RequestException as exc:
+            if stop_on_overload and exc.response is not None and exc.response.status_code in (429, 503):
+                raise
             last_error = exc
             _notify(
                 progress_callback,
@@ -305,11 +307,12 @@ def _project_list_request(number, projects):
                 headers={"Content-Type": "application/json"}, json={"projectConsumer": projects})
 
 
-def live_task_projects(number, token):
+def live_task_projects(number, token, *, stop_on_overload=False):
     from urllib.parse import urlencode
     query = urlencode(dict(attributes='number,projectConsumer', query=f"number = '{number}'"))
     response = _request_with_retries('GET', f"{BASE_URL}/app/tasks/api/v1/entity-views?{query}",
-                                     headers={'Authorization': f'Bearer {token}'}, verify=False)
+                                     headers={'Authorization': f'Bearer {token}'}, verify=False,
+                                     stop_on_overload=stop_on_overload)
     response.raise_for_status()
     rows = response.json()['content']
     if len(rows) != 1 or rows[0].get('number') != number:
@@ -443,16 +446,8 @@ def _build_task(sfera_token: str, task_data: dict, area: str) -> dict:
     else:
         label = []
 
-    try:
-        task_due_date = task_data.get("dueDate")
-    except Exception:
-        task_due_date = 'Без срока исполнения'
-
-    try:
-        task_parent = task_data.get("parent")
-        task_normilized_parent = normalize_parent(task_parent)
-    except Exception:
-        task_due_date = 'Без срока исполнения'
+    task_due_date = task_data.get("dueDate")
+    task_parents = normalize_parent(task_data.get("parent"))
 
     try:
         estimate_seconds = float(task_data.get("estimation"))
@@ -464,11 +459,11 @@ def _build_task(sfera_token: str, task_data: dict, area: str) -> dict:
     return {
         **task_data,
         "area": area,
-        "assignee": task_data.get("assignee", {}).get("name") or "Без исполнителя",
-        "status": task_data.get("status", {}).get("name") or "Создано",
+        "assignee": (task_data.get("assignee") or {}).get("name") or "Без исполнителя",
+        "status": (task_data.get("status") or {}).get("name") or "Создано",
         "date": task_due_date,
         "label": ", ".join(label),
-        "parents": task_normilized_parent,
+        "parents": task_parents,
         "estimation": task_estimation,
         "estimate_seconds": estimate_seconds,
         "systems": [s.get("name", "") for s in task_data.get("systems", [])] if task_data.get("systems") else ["! Нет Системы"],
@@ -483,48 +478,22 @@ def _generate_tasks_by_query(
     force_reload_projects=False,
     on_projects_done=None,
     on_progress=None,
+    on_page=None,
+    on_projects_ready=None,
 ) -> list:
     """
-    После загрузки задач запускает фоновую подгрузку UUID-проектов.
-    Когда фоновая загрузка завершена — пересохраняет pickle и вызывает on_projects_done().
+    В режиме on_page передаёт порции задач и возвращает готовую выборку после
+    сверки родителей. Снимок сохраняет вызывающий обработчик. Для старых
+    вызовов без on_page сохраняет асинхронную загрузку и локальный кэш.
     """
     token = get_sfera_token(progress_callback=progress_callback)
     if not token:
-        return []
+        raise ValueError("Не получен токен Сферы")
 
     _notify(progress_callback, "Запрос списка задач...")
     if on_progress:
         on_progress(0, None)
     areas = [area] if isinstance(area, str) else area
-    sources = []
-    for team in areas:
-        query = f"area%20%3D%20%27{team}%27%20and%20{sfera_query}"
-        pages, total = get_pagination(token, query, progress_callback)
-        last_page = None
-        if total is None:
-            last_page = get_all_tasks(token, pages - 1, query) if pages else []
-            total = max(0, pages - 1) * 20 + len(last_page)
-        sources.append((team, query, pages, total, last_page))
-
-    total_tasks = sum(total for _, _, _, total, _ in sources)
-    if on_progress:
-        on_progress(0, total_tasks)
-    tasks_list = []
-    all_consumer_uuids: set = set()
-    for team, query, count, _, last_page in sources:
-        _notify(progress_callback, f"Загрузка задач команды {team}")
-        for page in range(count):
-            if page == count - 1 and last_page is not None:
-                rows = last_page
-                _notify(progress_callback, f"Страница {page + 1}: задач получено {len(rows)}")
-            else:
-                rows = get_all_tasks(token, page, query, progress_callback)
-            for task_data in rows:
-                task = _build_task(token, task_data, team)
-                all_consumer_uuids.update(task.get("consumer_uuids") or [])
-                tasks_list.append(task)
-            if on_progress:
-                on_progress(len(tasks_list), total_tasks)
 
     def apply_projects(record, catalog, pending=False):
         fundings = []
@@ -539,22 +508,52 @@ def _generate_tasks_by_query(
                       funding_code=fundings[0]["code"] if fundings else "",
                       funding_name=fundings[0]["name"] if fundings else "")
 
-    cached = _load_funding_cache_from_db() if all_consumer_uuids else {}
-    for task in tasks_list:
-        apply_projects(task, cached, pending=True)
+
+    cached = _load_funding_cache_from_db() if CACHE_PROJECTS_ENABLED else {}
+    tasks_list = []
+    all_consumer_uuids = set()
+    total_tasks = 0
+    for team in areas:
+        query = f"area%20%3D%20%27{team}%27%20and%20{sfera_query}"
+        pages, total = get_pagination(token, query, progress_callback)
+        total_tasks += total or 0
+        # Start drawing the first team without waiting on the other teams' metadata.
+        known_total = total_tasks if team == areas[-1] and total is not None else None
+        _notify(progress_callback, f"Загрузка задач команды {team}")
+        for page in range(pages):
+            rows = get_all_tasks(token, page, query, progress_callback)
+            batch = []
+            for task_data in rows:
+                task = _build_task(token, task_data, team)
+                all_consumer_uuids.update(task["consumer_uuids"])
+                apply_projects(task, cached, pending=True)
+                batch.append(task)
+            tasks_list.extend(batch)
+            if on_page:
+                on_page(batch)
+            if on_progress:
+                on_progress(len(tasks_list), known_total)
+        total_tasks = len(tasks_list)
+    if on_progress:
+        on_progress(len(tasks_list), len(tasks_list))
     missing = all_consumer_uuids.difference(cached)
+    if not missing and on_projects_ready:
+        on_projects_ready(tasks_list)
 
     def load_task_projects():
         catalog = dict(cached)
         catalog.update(_get_funding_info_cached(list(missing), token, progress_callback))
         for task in tasks_list:
             apply_projects(task, catalog)
+        if on_projects_ready:
+            on_projects_ready(tasks_list)
         return catalog
 
-    with open('tasks_dict.pickle', 'wb') as f:
-        pickle.dump(tasks_list, f)
+    if not on_page:
+        with open('tasks_dict.pickle', 'wb') as f:
+            pickle.dump(tasks_list, f)
 
-    _notify(progress_callback, f"Завершено. Всего задач: {len(tasks_list)}")
+    _notify(progress_callback, f"Получено задач: {len(tasks_list)}. Проверяем проекты…")
 
     def background_funding_load():
         try:
@@ -643,22 +642,27 @@ def _generate_tasks_by_query(
                 else:
                     task["funding_mismatch"] = False
         except Exception as e:
+            if on_page:
+                raise
             _notify(progress_callback, f"Ошибка фоновой загрузки проектов: {e}")
         finally:
-            # Пересохраняем pickle с актуальными данными о проектах
             try:
-                with open('tasks_dict.pickle', 'wb') as f:
-                    pickle.dump(tasks_list, f)
-            except Exception:
-                pass
-            if on_projects_done:
-                on_projects_done()
+                if not on_page:
+                    with open('tasks_dict.pickle', 'wb') as f:
+                        pickle.dump(tasks_list, f)
+            finally:
+                if on_projects_done:
+                    on_projects_done()
 
     # Фоновая загрузка нужна, даже если у самих задач нет consumer'ов:
     # их могут иметь родительские задачи.
     has_parents = any(task.get("parents") for task in tasks_list)
     if all_consumer_uuids or has_parents:
-        Thread(target=background_funding_load, daemon=True).start()
+        # Streaming callers already run in a worker and commit the snapshot themselves.
+        if on_page:
+            background_funding_load()
+        else:
+            Thread(target=background_funding_load, daemon=True).start()
     else:
         # Нечего загружать — сразу сигнализируем
         if on_projects_done:
@@ -667,11 +671,15 @@ def _generate_tasks_by_query(
     return tasks_list
 
 
-def generate_tasks_label(query, area, progress_callback=None, on_projects_done=None, on_progress=None):
+def generate_tasks_label(query, area, progress_callback=None, on_projects_done=None, on_progress=None,
+                         on_page=None, on_projects_ready=None):
     sfera_query = f"label%20%3D%20%27{query}%27"
-    return _generate_tasks_by_query(sfera_query, area, progress_callback=progress_callback, on_projects_done=on_projects_done, on_progress=on_progress)
+    return _generate_tasks_by_query(sfera_query, area, progress_callback=progress_callback, on_projects_done=on_projects_done, on_progress=on_progress,
+                                    on_page=on_page, on_projects_ready=on_projects_ready)
 
 
-def generate_tasks_dates(start_date, end_date, label, area, progress_callback=None, on_projects_done=None, on_progress=None):
+def generate_tasks_dates(start_date, end_date, label, area, progress_callback=None, on_projects_done=None, on_progress=None,
+                         on_page=None, on_projects_ready=None):
     sfera_query = f"dueDate%20%3C%3D%20%22{end_date}%22%20and%20dueDate%20%3E%3D%20%22{start_date}%22"
-    return _generate_tasks_by_query(sfera_query, area, progress_callback=progress_callback, on_projects_done=on_projects_done, on_progress=on_progress)
+    return _generate_tasks_by_query(sfera_query, area, progress_callback=progress_callback, on_projects_done=on_projects_done, on_progress=on_progress,
+                                    on_page=on_page, on_projects_ready=on_projects_ready)

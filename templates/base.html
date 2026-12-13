@@ -1,0 +1,80 @@
+{% macro icon(name, size=17) -%}
+<svg class="icon" width="{{ size }}" height="{{ size }}" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#{{ name }}"></use></svg>
+{%- endmacro %}
+{% macro picker(id, title, symbol) %}
+<div class="picker" id="{{ id }}">
+  <span id="{{ id }}-title">{{ title }}</span>
+  <button class="trigger" type="button" aria-expanded="false" aria-controls="{{ id }}-panel" aria-labelledby="{{ id }}-title {{ id }}-value {{ id }}-extra">
+    {{ icon(symbol) }}<span class="choice-label" id="{{ id }}-value"></span>
+    <span class="choice-extra" id="{{ id }}-extra" hidden></span>{{ icon('ChevronDown', 15) }}
+  </button>
+  <div class="panel card" id="{{ id }}-panel" hidden>
+    <input type="search" placeholder="Поиск в списке" aria-label="Поиск в списке «{{ title }}»">
+    <div class="options"></div>
+    {% if id != 'target' %}<footer><button type="button" class="link clear">Сбросить</button><button type="button" class="link done">Готово {{ icon('Check',14) }}</button></footer>{% endif %}
+  </div>
+</div>
+{% endmacro %}
+{% macro export_dialog(corrected=false) %}
+<dialog id="export" aria-labelledby="export-title">
+  <h2 id="export-title">Экспорт CSV</h2>
+  <p>Выгружаются все задачи загруженной выборки.{% if corrected %} Если у родителей указаны источники, они заменят источники задачи.{% endif %}</p>
+  <form action="{{ url_for('export_csv') }}" id="exportForm">
+    {% if corrected %}<input type="hidden" name="use_parent_funding" value="true">{% endif %}
+    <input type="hidden" name="fields">
+    {% for key, name in [('number','Номер'),('name','Название'),('status','Статус'),('systems','Системы'),('date','Дата'),('assignee','Исполнитель'),('funding_code','Источник финансирования'),('funding_name','Полное название проекта'),('estimation','Оценка'),('parents','Родительские задачи'),('label','Метки'),('description','Описание')] %}
+    <label class="option"><input type="checkbox" value="{{ key }}" {% if key not in ('status','description','funding_name') %}checked{% endif %}>{{ name }}</label>
+    {% endfor %}
+    <footer><button type="button" data-close>Отмена</button><button class="primary">Скачать CSV</button></footer>
+  </form>
+</dialog>
+{% endmacro %}
+{% set sections = [('kanban','Доска задач','Columns3'),('transfer_page','Перенос задач','ArrowRightLeft'),('transfer_history','История','History'),('mismatch_report','Расхождения','GitCompareArrows'),('project_report','Сводка проектов','ChartNoAxesCombined')] %}
+{% set active = 'transfer_history' if request.endpoint == 'transfer_detail' else request.endpoint %}
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ title }}{% endblock %}</title>
+<link rel="icon" href="{{ url_for('static', filename='berry.svg') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
+{% block head %}{% endblock %}
+<script>
+try {
+  if (localStorage.getItem('sidebar') === 'closed') document.documentElement.classList.add('closed');
+  document.documentElement.dataset.theme = localStorage.getItem('kanbanTheme') || 'compact';
+} catch {}
+</script>
+</head>
+<body class="{{ active }}">
+<aside id="sidebar">
+  <a class="brand" href="{{ url_for('kanban') }}"><img src="/static/berry.svg" alt="Доска задач" width="44" height="44"></a>
+  <nav aria-label="Разделы">
+  {% for endpoint, label, symbol in sections %}
+    {% if loop.first or loop.index == 4 %}<div class="cap">{{ 'Работа' if loop.first else 'Отчёты' }}</div>{% endif %}
+    <a href="{{ url_for(endpoint) }}" {% if active == endpoint %}aria-current="page"{% endif %}>
+      {{ icon(symbol,18) }}{{ label }}
+      {% if endpoint == 'mismatch_report' %}<span class="warn" id="mismatch-count" {% if not mismatch_count %}hidden{% endif %}>{{ mismatch_count }}</span>{% endif %}
+    </a>
+  {% endfor %}
+  </nav>
+</aside>
+<div class="shade" hidden></div>
+<main>
+<header>
+  <button class="square" id="side" aria-controls="sidebar">{{ icon('PanelLeftClose',19) }}{{ icon('PanelLeftOpen',19) }}</button>
+  <img class="mini" src="/static/berry.svg" alt="" width="34" height="34">
+  <span class="crumb">{{ title }}</span>
+  <select id="theme" aria-label="Тема оформления">
+    <option value="compact">Орбита</option><option value="glass">Стекло</option><option value="night">Ночная</option><option value="contrast">Контраст</option>
+  </select>
+  {% block header %}{% endblock %}
+</header>
+<div class="content">
+  <div class="heading"><h1>{{ title }}</h1><div class="buttons">{% block actions %}{% endblock %}</div></div>
+  {% if fetching and active != 'kanban' %}<p class="notice">Идёт загрузка. Здесь показана последняя завершённая выборка. <a href="{{ url_for('kanban') }}">Перейти на доску</a></p>{% endif %}
+  {% block content %}{% endblock %}
+</div>
+</main>
+<script src="/static/script.js"></script>
+{% block scripts %}{% endblock %}
+</body></html>

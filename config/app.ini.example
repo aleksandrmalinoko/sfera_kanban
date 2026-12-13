@@ -12,6 +12,8 @@ username = your_login
 password = your_password
 request_timeout_seconds = 30
 request_retries = 3
+# Одновременно переносимых задач (1–4)
+transfer_workers = 2
 retry_sleep_seconds = 2
 
 [ordering]

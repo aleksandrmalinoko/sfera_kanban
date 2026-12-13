@@ -109,6 +109,7 @@ SFERA_BASE_URL = _get_required(CONFIG, "sfera", "base_url")
 SFERA_USERNAME = _get_required(CONFIG, "sfera", "username")
 SFERA_PASSWORD = _get_required(CONFIG, "sfera", "password")
 REQUEST_TIMEOUT_SECONDS = CONFIG.getint("sfera", "request_timeout_seconds", fallback=30)
+TRANSFER_WORKERS = max(1, min(4, CONFIG.getint("sfera", "transfer_workers", fallback=2)))
 REQUEST_RETRIES = CONFIG.getint("sfera", "request_retries", fallback=3)
 RETRY_SLEEP_SECONDS = CONFIG.getint("sfera", "retry_sleep_seconds", fallback=2)
 

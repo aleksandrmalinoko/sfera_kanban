@@ -1,23 +1,17 @@
-<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Перенос задач</title><link rel="stylesheet" href="{{ url_for('static',filename='transfer.css') }}">
-</head><body><main>
-<a href="{{ url_for('kanban') }}">‹ Доска</a> · <a href="{{ url_for('transfer_history') }}" target="_blank" rel="noopener">История переносов</a><h1>Перенос задач</h1>
-{% macro picker(id,title) %}
-<div class="picker" id="{{ id }}"><span id="{{ id }}-title">{{ title }}</span>
-<button class="trigger" type="button" aria-expanded="false" aria-controls="{{ id }}-panel" aria-labelledby="{{ id }}-title {{ id }}-value {{ id }}-extra"><span class="choice-label" id="{{ id }}-value"></span><span class="choice-extra" id="{{ id }}-extra" hidden></span><b aria-hidden="true">⌄</b></button>
-<div class="panel" id="{{ id }}-panel" hidden><input type="search" placeholder="Поиск" aria-label="Поиск в списке «{{ title }}»"><div class="options"></div></div></div>
-{% endmacro %}
+{% extends 'base.html' %}
+{% set title = 'Перенос задач' %}
+{% block head %}<link rel="stylesheet" href="/static/transfer.css">{% endblock %}
+{% block actions %}<a class="btn primary" href="{{ url_for('transfer_history') }}" target="_blank" rel="noopener">{{ icon('History') }} История</a>{% endblock %}
+{% block content %}
 <section class="filters card" aria-label="Фильтры">
-<label class="search">Название задачи<input id="search" type="search" placeholder="Поиск по названию"></label>
-{{ picker('assignee','Исполнители') }}{{ picker('source','Текущие проекты') }}{{ picker('systems','Системы') }}</section>
-<h2 id="found" aria-live="polite"></h2>
-<form id="day-picker" class="card day-picker">
-<label for="day-goal">Нужно перенести, ч.д.</label>
+<label class="search">Название задачи{{ icon("Search") }}<input id="search" type="search" placeholder="Поиск по названию"></label>
+{{ picker('assignee','Исполнители','Users') }}{{ picker('source','Текущие проекты','FolderOpen') }}{{ picker('systems','Системы','Layers') }}</section>
+<div class="selection"><div class="row"><h2 id="found" aria-live="polite"></h2><button class="link" id="reset" hidden>Сбросить всё</button></div>
+<form id="day-picker" class="day-picker">
+<label for="day-goal">Цель, чел.-дн.</label>
 <input id="day-goal" type="text" inputmode="decimal" pattern="[0-9]+([.,][0-9]+)?" required>
-<button id="pick-days" type="submit">Подобрать</button>
-<output id="day-result" aria-live="polite"></output>
-</form>
+<button id="pick-days" type="submit">{{ icon("WandSparkles") }} Подобрать</button>
+</form></div>
 <section class="card transfer-progress" id="progress" aria-label="Ход переноса" hidden>
 <div role="status"><strong id="phase"></strong> <span id="totals"></span></div>
 <p id="last-error" hidden></p>
@@ -25,10 +19,11 @@
 </section>
 <p id="outcome" role="status"></p>
 <div class="table-wrap card"><table><thead><tr><th><input type="checkbox" id="all" aria-label="Выбрать все найденные задачи"></th>
-<th>Номер</th><th>Название</th><th>Исполнитель</th><th>Системы</th><th>Текущий проект</th><th>Ч.д.</th></tr></thead><tbody></tbody></table>
+<th>Номер</th><th>Название</th><th>Исполнитель</th><th>Системы</th><th>Текущий проект</th><th>Чел.-дн.</th></tr></thead><tbody></tbody></table>
 <p id="empty" hidden>По этим условиям задач нет.</p></div>
-<section class="actions card" hidden><strong id="count"></strong>{{ picker('target','Новый проект') }}<button class="primary" id="move" disabled>Перенести…</button></section>
+<section class="actions card" hidden><div><strong id="count"></strong><output id="day-result" aria-live="polite"></output></div>{{ picker('target','Новый проект','FolderOpen') }}<button class="primary" id="move" disabled>{{ icon("ArrowRight") }} Предпросмотр</button></section>
 <dialog id="dialog" aria-labelledby="heading"><h2 id="heading"></h2><p id="description"></p><strong>Запросы к Сфере</strong><pre id="requests"></pre>
 <footer><button id="cancel" autofocus>Отмена</button><button class="primary" id="confirm">Перенести</button></footer></dialog>
-</main><script type="application/json" id="model">{{ dict(rows=rows,projects=projects)|tojson }}</script>
-<script src="{{ url_for('static',filename='transfer.js') }}"></script></body></html>
+{% endblock %}
+{% block scripts %}<script type="application/json" id="model">{{ dict(rows=rows,projects=projects)|tojson }}</script>
+<script src="{{ url_for('static',filename='transfer.js') }}"></script>{% endblock %}

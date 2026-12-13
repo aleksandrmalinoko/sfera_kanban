@@ -1,67 +1,25 @@
 'use strict';
 const {rows, projects} = JSON.parse(document.getElementById('model').textContent);
-const el = id => document.getElementById(id);
 const projectName = id => projects[id] || id;
 const sorted = values => [...new Set(values)].sort((a,b) => a.localeCompare(b,'ru'));
 const selected = new Set();
 let visible = [], pending = null, busy = false;
 
-function closePickers() {
-  for (const panel of document.querySelectorAll('.panel:not([hidden])')) {
-    panel.hidden = true;
-    panel.previousElementSibling.setAttribute('aria-expanded','false');
-  }
+function filterChanged() {
+  selected.clear();
+  render();
 }
-function picker(id, values, title, placeholder, single=false) {
-  const root = el(id), trigger = root.querySelector('.trigger'), panel = root.querySelector('.panel');
-  const search = panel.querySelector('input'), list = panel.querySelector('.options');
-  const choices = new Set();
-  function draw() {
-    list.replaceChildren();
-    for (const value of values().filter(v => title(v).toLowerCase().includes(search.value.trim().toLowerCase()))) {
-      const item = document.createElement('label'), box = document.createElement('input');
-      box.type = single ? 'radio' : 'checkbox';
-      box.name = id;
-      box.checked = choices.has(value);
-      item.append(box,title(value));
-      list.append(item);
-      box.onchange = () => {
-        if (single) choices.clear();
-        if (box.checked) choices.add(value); else choices.delete(value);
-        const first = [...choices][0];
-        const summary = choices.size ? title(first) : placeholder;
-        el(id+'-value').textContent = summary;
-        const extra = el(id+'-extra');
-        extra.hidden = choices.size < 2;
-        extra.textContent = extra.hidden ? '' : '+' + (choices.size-1);
-        trigger.title = [...choices].map(title).join(', ');
-        if (single) { closePickers(); trigger.focus(); counts(); }
-        else { selected.clear(); render(); }
-      };
-    }
-    if (!list.childElementCount) list.textContent = 'Совпадений нет';
-  }
-  el(id+'-value').textContent = placeholder;
-  trigger.onclick = () => {
-    const opening = panel.hidden;
-    closePickers();
-    if (opening) {
-      search.value = ''; draw(); panel.hidden = false;
-      trigger.setAttribute('aria-expanded','true'); search.focus();
-    }
-  };
-  search.oninput = draw;
-  root.onkeydown = event => {
-    if (event.key === 'Escape' && !panel.hidden) { closePickers(); trigger.focus(); }
-  };
-  root.onfocusout = event => { if (!root.contains(event.relatedTarget)) closePickers(); };
-  return choices;
-}
-document.addEventListener('pointerdown', e => { if (!e.target.closest('.picker')) closePickers(); });
-const people = picker('assignee',()=>sorted(rows.map(r=>r.assignee || '')),v=>v || 'Без исполнителя','Все исполнители');
-const sources = picker('source',()=>['-', ...[...new Set(rows.flatMap(r=>r.projects))].sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru'))],v=>v==='-'?'Без проекта':projectName(v),'Все проекты');
-const systems = picker('systems',()=>sorted(rows.flatMap(r=>r.systems)),v=>v,'Все системы');
-const target = picker('target',()=>Object.keys(projects).sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru')),projectName,'Выберите проект',true);
+const personFilter = picker('assignee',()=>sorted(rows.map(r=>r.assignee || '')),v=>v || 'Без исполнителя','Все исполнители',filterChanged);
+const sourceFilter = picker('source',()=>['-', ...[...new Set(rows.flatMap(r=>r.projects))].sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru'))],v=>v==='-'?'Без проекта':projectName(v),'Все проекты',filterChanged);
+const systemFilter = picker('systems',()=>sorted(rows.flatMap(r=>r.systems)),v=>v,'Все системы',filterChanged);
+const target = picker('target',()=>Object.keys(projects).sort((a,b)=>projectName(a).localeCompare(projectName(b),'ru')),projectName,'Выберите проект',counts,true).choices;
+const filters = [personFilter,sourceFilter,systemFilter];
+const [people,sources,systems] = filters.map(filter => filter.choices);
+el('reset').onclick = () => {
+  for (const filter of filters) { filter.choices.clear(); filter.summary(); }
+  el('search').value = '';
+  filterChanged();
+};
 const daysFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 4});
 const secondsPerDay = 28800;
 const effort = row => Math.max(0, Math.round(Number(row.seconds) || 0));
@@ -110,10 +68,10 @@ function counts() {
       (delta > 0 ? ' · сверх цели ' : ' · до цели ') + formatDays(Math.abs(delta))+' ч.д.';
   }
   el('found').classList.toggle('has-selection', selected.size > 0);
-  if (selected.size) el('found').textContent += '　' + result;
-  el('day-result').textContent = result;
+
+  el('day-result').textContent = valid ? result.split(' · ').at(-1) : '';
   el('pick-days').disabled = busy || !valid || !visible.length;
-  el('count').textContent = 'Выбрано задач: '+selected.size;
+  el('count').textContent = 'Выбрано задач · '+selected.size+'　'+formatDays(seconds)+' чел.-дн.';
   document.querySelector('.actions').hidden = !selected.size;
   el('all').checked = visible.length > 0 && selected.size === visible.length;
   el('all').indeterminate = selected.size > 0 && selected.size < visible.length;
@@ -122,6 +80,7 @@ function counts() {
 }
 function render() {
   const term = el('search').value.trim().toLowerCase();
+  el('reset').hidden = !term && !filters.some(f=>f.choices.size);
   visible = rows.filter(r => (!people.size || people.has(r.assignee || ''))
     && (!systems.size || r.systems.some(v=>systems.has(v)))
     && (!sources.size || (r.projects.length ? r.projects.some(v=>sources.has(v)) : sources.has('-')))
@@ -158,6 +117,7 @@ el('all').onchange=()=>{ selected.clear(); if (el('all').checked) visible.forEac
 function lock(value) {
   busy=value;
   el('day-picker').inert=value;
+  el('reset').disabled=value;
   document.querySelector('.filters').inert=value;
   document.querySelector('.actions').inert=value;
   render();

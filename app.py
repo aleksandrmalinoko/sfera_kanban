@@ -1,4 +1,5 @@
-from datetime import datetime
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import date, datetime
 from pathlib import Path
 import sys
 from queue import SimpleQueue
@@ -19,6 +20,7 @@ from utils.app_config import (
     APP_DEBUG,
     APP_HOST,
     APP_PORT,
+    TRANSFER_WORKERS,
     ASSIGNEE_ORDER,
     AVAILABLE_AREAS,
     DEFAULT_AREA,
@@ -39,12 +41,6 @@ from utils.sfera_api import (
     _get_funding_info_cached,
     get_sfera_token,
 )
-from utils.task_utils import (
-    group_tasks_by_assignee, 
-    group_tasks_by_system, 
-    group_tasks_by_funding
-)
-
 RESOURCE_APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 
@@ -57,6 +53,9 @@ app = Flask(
     template_folder=str(RESOURCE_APP_DIR / "templates"),
     static_folder=str(RESOURCE_APP_DIR / "static"),
 )
+app.json.ensure_ascii = False
+
+
 @app.template_filter('estimate')
 def format_estimate(value):
     formatted = f"{value:.3f}".rstrip('0').rstrip('.')
@@ -64,166 +63,125 @@ def format_estimate(value):
 
 
 tasks = []
-label_to_match = None
-selected_areas = [DEFAULT_AREA]
 last_fetch_params = None
-projects_loading = False
-
-# При старте подгружаем последний сохранённый pickle (удобно для разработки)
 _pickle_path = Path('tasks_dict.pickle')
 if _pickle_path.exists():
     try:
-        with open(_pickle_path, 'rb') as _f:
-            tasks = pickle.load(_f)
+        with _pickle_path.open('rb') as stream:
+            tasks = pickle.load(stream)
+            # Old snapshots contain just the task list.
+            if stream.peek(1):
+                last_fetch_params = pickle.load(stream)
     except Exception:
-        tasks = []
-projects_loading_lock = Lock()
+        app.logger.exception('Не удалось прочитать сохранённую выборку')
 
-fetch_jobs = {}
+transfer_lock = Lock()
 fetch_jobs_lock = Lock()
+fetch_jobs = {}
+projects_loading = False
+active_job = None
 
 
-def _set_projects_done():
-    global projects_loading
-    with projects_loading_lock:
-        projects_loading = False
+def board_row(task):
+    """Expose only the fields used by the board, never the raw API payload."""
+    def record(item):
+        return dict(number=item.get('number'), area=item.get('area') or DEFAULT_AREA,
+                    name=item.get('name') or '', projects=current_projects(item),
+                    fundings=_task_fundings_list(item))
+
+    systems = task.get('systems') or []
+    return dict(record(task), systems=[systems] if isinstance(systems, str) else systems,
+                assignee=task.get('assignee') or 'Без исполнителя',
+                status=task.get('status') or 'Создано', date=task.get('date'),
+                estimation=task.get('estimation') or 0, label=task.get('label'),
+                description=task.get('description') or '',
+                parents=[record(p) for p in task.get('parents') or []],
+                mismatch=bool(task.get('funding_mismatch')))
 
 
-def _set_projects_loading():
-    global projects_loading
-    with projects_loading_lock:
-        projects_loading = True
-
-
-def sort_by_order(grouped_items, order):
-    ordered_keys = sorted(grouped_items.keys(), key=lambda x: (order.index(x) if x in order else len(order)))
-    return {key: grouped_items[key] for key in ordered_keys}
-
-
-def sort_assignees(grouped_tasks):
-    return sort_by_order(grouped_tasks, ASSIGNEE_ORDER)
-
-
-def sort_systems(grouped_systems):
-    return sort_by_order(grouped_systems, SYSTEM_ORDER)
-
-def sort_funding(grouped_fundings):
-    return sort_by_order(grouped_fundings, PROJECTS_ORDER)
-
-def generate_label(start, end):
-    sd = datetime.strptime(start, "%Y-%m-%d")
-    ed = datetime.strptime(end, "%Y-%m-%d")
-    return f"{sd.strftime('%d.%m')}-{ed.strftime('%d.%m')}.{ed.strftime('%Y')}"
-
-
-def create_job(mode, area, label=None, start_date=None, end_date=None):
-    job_id = uuid4().hex
-    with fetch_jobs_lock:
-        fetch_jobs[job_id] = {
-            'status': 'running',
-            'message': 'Запуск обработки...',
-            'logs': [],
-            'error': None,
-            'mode': mode,
-            'area': area,
-            'label': label,
-            'start_date': start_date,
-            'end_date': end_date,
-            'progress_current': 0,
-            'progress_total': None,
-        }
-    return job_id
-
-
-def append_job_log(job_id, message):
-    with fetch_jobs_lock:
-        job = fetch_jobs.get(job_id)
-        if not job:
-            return
-        job['message'] = message
-        logs = job['logs']
-        logs.append(message)
-        if len(logs) > 100:
-            del logs[:len(logs) - 100]
+def start_job(params):
+    global active_job, projects_loading
+    # Reserve the dataset before starting the thread. Transfers must not race a refresh.
+    if not transfer_lock.acquire(blocking=False):
+        return None
+    try:
+        with fetch_jobs_lock:
+            if active_job:
+                return None
+            job_id = uuid4().hex
+            while len(fetch_jobs) >= 16:
+                del fetch_jobs[next(iter(fetch_jobs))]
+            fetch_jobs[job_id] = dict(params=params, status='running', message='Получаем задачи…',
+                                      logs=[], error=None, progress_current=0, progress_total=None,
+                                      partial=[], revision=0)
+            active_job = job_id
+            projects_loading = True
+            return job_id
+    finally:
+        transfer_lock.release()
 
 
 def run_fetch_job(job_id):
-    global tasks, label_to_match, last_fetch_params
+    global tasks, last_fetch_params, active_job, projects_loading
+    job = fetch_jobs[job_id]
+    params = job['params']
 
-    with fetch_jobs_lock:
-        job = fetch_jobs.get(job_id)
-        if not job:
-            return
-        mode = job['mode']
-        area = job['area']
-        label = job['label']
-        start_date = job['start_date']
-        end_date = job['end_date']
-
-    def progress_callback(message):
-        append_job_log(job_id, message)
-
-    def progress_updater(current, total):
+    def log(message):
         with fetch_jobs_lock:
-            job = fetch_jobs.get(job_id)
-            if job:
-                job['progress_current'] = current
-                job['progress_total'] = total
+            job['message'] = message
+            job['logs'].append(message)
+            del job['logs'][:-20]
 
-    _set_projects_loading()
+    def progress(current, total):
+        with fetch_jobs_lock:
+            job.update(progress_current=current, progress_total=total)
+
+    def publish(batch):
+        # Keep the previous complete selection available for reports and error recovery.
+        rows = [board_row(task) for task in batch]
+        with fetch_jobs_lock:
+            job['partial'].extend(rows)
+
+    def projects_ready(records):
+        rows = [board_row(task) for task in records]
+        with fetch_jobs_lock:
+            job.update(partial=rows, revision=1, message='Сверяем родительские задачи…')
+
+    callbacks = dict(on_page=publish, on_projects_ready=projects_ready,
+                     on_progress=progress, progress_callback=log)
     try:
-        if mode == 'dates':
-            calculated_label = generate_label(start_date, end_date)
-            loaded_tasks = generate_tasks_dates(
-                start_date,
-                end_date,
-                calculated_label,
-                area,
-                progress_callback=progress_callback,
-                on_projects_done=_set_projects_done,
-                on_progress=progress_updater,
-            )
-            current_label = calculated_label
+        if params['mode'] == 'dates':
+            start, end = params['start_date'], params['end_date']
+            label = datetime.fromisoformat(start).strftime('%d.%m') + '-' + datetime.fromisoformat(end).strftime('%d.%m.%Y')
+            loaded = generate_tasks_dates(start, end, label, params['area'], **callbacks)
         else:
-            loaded_tasks = generate_tasks_label(
-                label, area,
-                progress_callback=progress_callback,
-                on_projects_done=_set_projects_done,
-                on_progress=progress_updater,
-            )
-            current_label = label
+            loaded = generate_tasks_label(params['label'], params['area'], **callbacks)
 
-        tasks = loaded_tasks
-        label_to_match = current_label
-        last_fetch_params = {
-            'mode': mode,
-            'area': area,
-            'label': label,
-            'start_date': start_date,
-            'end_date': end_date,
-        }
-
-        with fetch_jobs_lock:
-            fetch_jobs[job_id]['status'] = 'done'
-            fetch_jobs[job_id]['message'] = 'Задачи успешно загружены'
-    except Exception as exc:
-        error_message = f"Ошибка загрузки задач: {exc}"
-        append_job_log(job_id, error_message)
-        with fetch_jobs_lock:
-            fetch_jobs[job_id]['status'] = 'error'
-            fetch_jobs[job_id]['error'] = error_message
+        warning = save_snapshot(loaded, params)
+    except Exception:
+        app.logger.exception('Ошибка загрузки задач')
+        result = dict(status='error', error='Не удалось загрузить задачи. Проверьте соединение и повторите запрос.')
+    else:
+        result = dict(status='done', message=warning or 'Задачи загружены', warning=warning)
+    with fetch_jobs_lock:
+        if result['status'] == 'done':
+            tasks, last_fetch_params = loaded, params
+        job.update(result)
+        job.pop('partial', None)
+        active_job = None
+        projects_loading = False
 
 
 @app.route('/')
 def query_page():
-    return render_template('query.html', areas=AVAILABLE_AREAS, selected_areas=selected_areas)
+    return redirect(url_for('kanban'))
 
 
-@app.route('/api/v1/projects-status')
+@app.get('/api/v1/projects-status')
 def get_projects_status():
-    with projects_loading_lock:
-        loading = projects_loading
-    return jsonify({"loading": loading, "task_projects_pending": loading and _task_projects_pending()})
+    with fetch_jobs_lock:
+        return jsonify(loading=projects_loading, task_projects_pending=bool(active_job and not fetch_jobs[active_job]['revision']))
+
 
 
 @app.route('/api/v1/fetch-project-cache', methods=['GET'])
@@ -288,180 +246,89 @@ def fetch_project_cache():
     })
 
 
-def requested_areas():
-    values = request.form.getlist('area')
-    if any(value not in AVAILABLE_AREAS for value in values):
-        return []
-    return list(dict.fromkeys(values))
+def fetch_parameters():
+    areas = list(dict.fromkeys(request.form.getlist('area')))
+    if not areas or not set(areas).issubset(AVAILABLE_AREAS):
+        raise ValueError('Выберите хотя бы одну доступную команду')
+    if request.form.get('mode') == 'dates':
+        try:
+            start = date.fromisoformat(request.form.get('start_date', ''))
+            end = date.fromisoformat(request.form.get('end_date', ''))
+        except ValueError:
+            raise ValueError('Укажите обе даты') from None
+        if start > end:
+            raise ValueError('Начало периода не может быть позже окончания')
+        return dict(mode='dates', area=areas, start_date=start.isoformat(), end_date=end.isoformat())
+
+    label = request.form.get('query_label', '').strip()
+    if not label:
+        raise ValueError('Укажите метку')
+    return dict(mode='label', label=label, area=areas)
 
 
-@app.route('/start-fetch', methods=['POST'])
+@app.post('/start-fetch')
+@app.post('/fetch-tasks')
+@app.post('/refresh-tasks')
 def start_fetch():
-    global selected_areas
+    try:
+        params = last_fetch_params if request.path == '/refresh-tasks' else fetch_parameters()
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    if not params or not set(params['area']).issubset(AVAILABLE_AREAS):
+        return jsonify(ok=False, error='Сначала выберите команды и период'), 400
+    job_id = start_job(params)
+    if not job_id:
+        return jsonify(ok=False, error='Уже выполняется загрузка или перенос. Дождитесь завершения.'), 409
+    if request.path == '/refresh-tasks':
+        run_fetch_job(job_id)
+        error = fetch_jobs[job_id]['error']
+        return jsonify(ok=not error, error=error), 500 if error else 200
 
-    mode = request.form.get('mode')
-    areas = requested_areas()
-    if not areas:
-        return jsonify({'ok': False, 'error': 'Выберите хотя бы одну доступную команду'}), 400
-    selected_areas = areas
-
-    if mode == 'dates':
-        start_date = request.form.get('start_date')
-        end_date = request.form.get('end_date')
-        if not start_date or not end_date:
-            return jsonify({'ok': False, 'error': 'Нужно указать диапазон дат'}), 400
-
-        job_id = create_job(mode='dates', area=selected_areas, start_date=start_date, end_date=end_date)
-    else:
-        label = (request.form.get('query_label') or '').strip()
-        if not label:
-            return jsonify({'ok': False, 'error': 'Нужно указать метку'}), 400
-
-        job_id = create_job(mode='label', area=selected_areas, label=label)
-
-    thread = Thread(target=run_fetch_job, args=(job_id,), daemon=True)
-    thread.start()
-
-    return jsonify({'ok': True, 'job_id': job_id})
+    try:
+        Thread(target=run_fetch_job, args=(job_id,), daemon=True).start()
+    except RuntimeError:
+        # Keep the reservation until the synchronous fallback completes.
+        run_fetch_job(job_id)
+    if request.path == '/fetch-tasks':
+        return redirect(url_for('kanban'))
+    return jsonify(ok=True, job_id=job_id)
 
 
-@app.route('/fetch-status/<job_id>')
+@app.get('/fetch-status/<job_id>')
 def fetch_status(job_id):
+    after = max(0, request.args.get('after', 0, type=int))
     with fetch_jobs_lock:
         job = fetch_jobs.get(job_id)
         if not job:
-            return jsonify({'ok': False, 'error': 'Задача не найдена'}), 404
-
-        return jsonify({
-            'ok': True,
-            'status': job['status'],
-            'message': job['message'],
-            'error': job['error'],
-            'logs': job['logs'][-20:],
-            'progress_current': job.get('progress_current', 0),
-            'progress_total': job.get('progress_total', 0),
-        })
+            return jsonify(ok=False, error='Загрузка не найдена'), 404
+        state = {k: v for k, v in job.items() if k != 'partial'}
+        state['logs'] = list(job['logs'])
+        if 'after' in request.args and job['status'] == 'running':
+            state['reset'] = request.args.get('revision', 0, type=int) != job['revision']
+            state['rows'] = job['partial'][0 if state['reset'] else after:]
+    return jsonify(ok=True, **state)
 
 
-@app.route('/fetch-tasks', methods=['POST'])
-def fetch_tasks():
-    global tasks, label_to_match, selected_areas, last_fetch_params
-    
-    mode = request.form.get('mode')
-    areas = requested_areas()
-    if not areas:
-        return render_template('query.html', areas=AVAILABLE_AREAS, selected_areas=[],
-                               error='Выберите хотя бы одну доступную команду'), 400
-    selected_areas = areas
-
-    collected_logs = []
-
-    def progress_callback(message):
-        collected_logs.append(message)
-
-    _set_projects_loading()
-    try:
-        if mode == 'dates':
-            start_date = request.form.get('start_date')
-            end_date = request.form.get('end_date')
-            label = generate_label(start_date, end_date)
-            tasks = generate_tasks_dates(
-                start_date, end_date, label,
-                selected_areas,
-                progress_callback=progress_callback,
-                on_projects_done=_set_projects_done,
-            )
-            label_to_match = label
-            last_fetch_params = {
-                'mode': mode,
-                'area': selected_areas,
-                'start_date': start_date,
-                'end_date': end_date
-            }
-        else:
-            label = request.form.get('query_label')
-            tasks = generate_tasks_label(
-                label,
-                selected_areas,
-                progress_callback=progress_callback,
-                on_projects_done=_set_projects_done,
-            )
-            label_to_match = label
-            last_fetch_params = {
-                'mode': mode,
-                'area': selected_areas,
-                'label': label,
-                'start_date': None,
-                'end_date': None,
-            }
-
-        return redirect(url_for('kanban'))
-    except Exception as exc:
-        return render_template(
-            'query.html',
-            error=f"Ошибка: {exc}",
-            areas=AVAILABLE_AREAS,
-            selected_areas=selected_areas,
-            progress_logs=collected_logs,
-        )
+@app.get('/api/v1/board')
+def board_data():
+    with fetch_jobs_lock:
+        snapshot, params, job_id = tasks, last_fetch_params, active_job
+        pending = fetch_jobs[job_id]['params'] if job_id else None
+    return jsonify(rows=[board_row(t) for t in snapshot], params=params, job_id=job_id, pending=pending)
 
 
-@app.route('/refresh-tasks', methods=['POST'])
-def refresh_tasks():
-    global tasks, label_to_match, selected_areas, last_fetch_params
-
-    if not last_fetch_params:
-        return jsonify({'ok': False, 'error': 'Нет параметров последнего запроса для обновления'}), 400
-
-    mode = last_fetch_params.get('mode')
-    selected_areas = last_fetch_params['area']
-
-    _set_projects_loading()
-    try:
-        if mode == 'dates':
-            start_date = last_fetch_params.get('start_date')
-            end_date = last_fetch_params.get('end_date')
-            label = generate_label(start_date, end_date)
-            tasks = generate_tasks_dates(start_date, end_date, label, selected_areas, on_projects_done=_set_projects_done)
-            label_to_match = label
-        else:
-            label = last_fetch_params.get('label')
-            tasks = generate_tasks_label(label, selected_areas, on_projects_done=_set_projects_done)
-            label_to_match = label
-
-        return jsonify({'ok': True})
-    except Exception as exc:
-        return jsonify({'ok': False, 'error': f'Ошибка обновления задач: {exc}'}), 500
-
-
-def _task_projects_pending():
-    return any(project.get("code") == "⏳" for task in tasks for project in task.get("fundings") or [])
-
-
-@app.route('/kanban')
+@app.get('/kanban')
 def kanban():
-    with projects_loading_lock:
-        loading = projects_loading
-    pending = loading and _task_projects_pending()
-    grouped_tasks = group_tasks_by_assignee(tasks)
-    grouped_systems = group_tasks_by_system(tasks)
-    grouped_funding = group_tasks_by_funding(tasks)
+    return render_template('kanban.html', areas=AVAILABLE_AREAS, default_area=DEFAULT_AREA,
+                           sfera_base_url=SFERA_BASE_URL.rstrip('/'),
+                           order=dict(source=PROJECTS_ORDER, systems=SYSTEM_ORDER, assignee=ASSIGNEE_ORDER))
 
-    grouped_tasks = sort_assignees(grouped_tasks)
-    grouped_systems = sort_systems(grouped_systems)
-    grouped_funding = sort_funding(grouped_funding)
 
-    return render_template(
-        'kanban.html',
-        current_projects=current_projects,
-        grouped_tasks=grouped_tasks,
-        grouped_systems=grouped_systems,
-        grouped_funding=grouped_funding,
-        label_to_match=label_to_match,
-        projects_loading=loading,
-        task_projects_pending=pending,
-        sfera_base_url=SFERA_BASE_URL.rstrip('/'),
-    )
+@app.context_processor
+def navigation():
+    return dict(mismatch_count=sum(bool(t.get('funding_mismatch')) for t in tasks),
+                fetching=projects_loading)
+
 
 
 @app.route('/mismatch-report')
@@ -505,16 +372,12 @@ def mismatch_report():
         hours_by_parent_funding.values(),
         key=lambda x: (-x['hours'], x['code']),
     )
-    with projects_loading_lock:
-        loading = projects_loading
-
     return render_template(
         'mismatch_report.html',
         tasks=mismatched,
         total_estimation=total_estimation,
         increases=increases,
         tasks_without_parent_funding=tasks_without_parent_funding,
-        projects_loading=loading,
         sfera_base_url=SFERA_BASE_URL.rstrip('/'),
     )
 
@@ -555,7 +418,6 @@ def _parent_fundings_union(task):
     return ordered
 
 
-transfer_lock = Lock()
 
 
 def transfer_catalog():
@@ -614,7 +476,8 @@ def transfer_page():
     rows = [dict(number=t['number'], url=f"{base}/tasks/area/{t.get('area') or DEFAULT_AREA}/task/{t['number']}",
                  seconds=t.get('estimate_seconds') if t.get('estimate_seconds') is not None else (t.get('estimation') or 0) * 3600,
                  name=t.get('name', ''), assignee=t.get('assignee', ''),
-                 systems=t.get('systems') or [], projects=current_projects(t)) for t in tasks]
+                 systems=[t['systems']] if isinstance(t.get('systems'), str) else t.get('systems') or [],
+                 projects=current_projects(t)) for t in tasks]
     return render_template('task_transfer.html', rows=rows, projects=projects)
 
 
@@ -704,35 +567,62 @@ def run_transfer(project, selected, notify):
                            ('Не удалось авторизоваться в Сфере', batch))
             return dict(error='Не удалось авторизоваться в Сфере'), 502
         results = {}
-        for number, expected in selected.items():
-            notify('current', number=number)
-            task = by_number.get(number)
-            if task is None or current_projects(task) != expected:
-                results[number] = 'Выборка изменилась. Обновите страницу.'
-                record(db, batch, number, 'failed', results[number])
-                notify('result', number=number, error=results[number])
-                continue
-            if expected != [project]:
-                try:
-                    if live_task_projects(number, token) != expected:
-                        raise ProjectConflict()
-                    replace_task_project(number, project, token)
-                except Exception as exc:
-                    results[number] = 'Проекты задачи изменились в Сфере' if isinstance(exc, ProjectConflict) else transfer_error(exc)
-                    record(db, batch, number, 'failed', results[number])
-                    notify('result', number=number, error=results[number])
-                    continue
-                record(db, batch, number, 'moved')
-                update_task_projects(task, [project], catalog)
-            else:
-                record(db, batch, number, 'unchanged')
-            results[number] = None
-            notify('result', number=number, error=None, unchanged=expected == [project])
+        remaining = iter(selected.items())
+        pending = {}
+        overload = None
+
+        def finish(number, state, error=None):
+            record(db, batch, number, state, error or '')
+            if state == 'moved':
+                update_task_projects(by_number[number], [project], catalog)
+            results[number] = error
+            notify('result', number=number, error=error, unchanged=state == 'unchanged')
+
+        with ThreadPoolExecutor(max_workers=TRANSFER_WORKERS) as pool:
+            while True:
+                while len(pending) < TRANSFER_WORKERS and overload is None:
+                    item = next(remaining, None)
+                    if item is None:
+                        break
+                    number, expected = item
+                    notify('current', number=number)
+                    task = by_number.get(number)
+                    if task is None or current_projects(task) != expected:
+                        finish(number, 'failed', 'Выборка изменилась. Обновите страницу.')
+                    elif expected == [project]:
+                        finish(number, 'unchanged')
+                    else:
+                        future = pool.submit(move_checked_task, number, expected, project, token)
+                        pending[future] = number
+                if not pending:
+                    break
+                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    number = pending.pop(future)
+                    try:
+                        future.result()
+                    except ProjectConflict:
+                        finish(number, 'failed', 'Проекты задачи изменились в Сфере')
+                    except Exception as exc:
+                        error = transfer_error(exc)
+                        if isinstance(exc, HTTPError) and exc.response is not None and exc.response.status_code in (429, 503):
+                            overload = error
+                        finish(number, 'failed', error)
+                    else:
+                        finish(number, 'moved')
+        for number, _ in remaining:
+            finish(number, 'failed', f'Перенос не начат: {overload}. Повторите позже.')
         if any(value is None for value in results.values()):
             warning = save_transfer_cache()
             if warning:
                 return dict(results=results, warning=warning), 200
         return dict(results=results), 200
+
+
+def move_checked_task(number, expected, project, token):
+    if live_task_projects(number, token, stop_on_overload=True) != expected:
+        raise ProjectConflict()
+    replace_task_project(number, project, token)
 
 
 class ProjectConflict(Exception):
@@ -750,10 +640,15 @@ def update_task_projects(task, ids, catalog):
 
 
 def save_transfer_cache():
+    return save_snapshot(tasks, last_fetch_params)
+
+
+def save_snapshot(records, params):
     temp = _pickle_path.with_suffix('.transfer.tmp')
     try:
         with temp.open('wb') as stream:
-            pickle.dump(tasks, stream)
+            pickle.dump(records, stream)
+            pickle.dump(params, stream)
         temp.replace(_pickle_path)
     except OSError:
         return 'Не удалось сохранить локальную копию. Обновите данные из Сферы.'
@@ -806,6 +701,8 @@ def rollback_transfer(batch_id):
     if not isinstance(numbers, list) or not numbers or not all(isinstance(n, str) for n in numbers):
         return jsonify(error='Нет задач для отката'), 400
     with transfer_lock, history_db() as db:
+        if projects_loading:
+            return jsonify(error="Дождитесь загрузки задач"), 409
         batch = db.execute('SELECT * FROM batches WHERE id=?', (batch_id,)).fetchone()
         if not batch:
             return jsonify(error='Перенос не найден'), 404
