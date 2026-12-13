@@ -47,9 +47,10 @@ atributes += sfera_attributes[-1]
 
 
 def _notify(progress_callback, message):
-    print(message)
     if progress_callback:
         progress_callback(message)
+    else:
+        print(message)
 
 
 def _init_funding_cache_db():

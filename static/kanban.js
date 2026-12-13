@@ -255,10 +255,21 @@ function error(text) {
   el('error').textContent = text;
 }
 async function json(url, options={}) {
-  const response = await fetch(url,{cache:'no-store',...options});
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Ошибка загрузки');
-  return data;
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(), options.method==='POST' && url.startsWith('/tasks/') ? 120000 : 30000);
+  try {
+    const response = await fetch(url,{cache:'no-store',signal:controller.signal,...options});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Ошибка загрузки');
+    return data;
+  } catch (e) {
+    if (controller.signal.aborted) {
+      throw new Error('Сервер не ответил вовремя. Обновите страницу, чтобы проверить состояние операции.');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 function toggleForm(open) {
   form.hidden = !open;
@@ -286,14 +297,16 @@ function describe(params) {
   el('period').textContent = params?.mode==='dates' ? date(params.start_date)+' – '+date(params.end_date) : params?.label || 'Период';
   el('scope').title = params?.area.join(', ') || 'Выбрать команды и период';
 }
-function busy(value) {
+function busy(value, initial=false) {
   loading = value;
-  el('loading').hidden = !value;
+  el('loading').hidden = !value && !el('events').textContent;
+  el('phase').hidden = el('progress').hidden = !value;
   el('issues').disabled = value;
   el('scope').disabled = el('refresh').disabled = value;
   el('exportBtn').disabled = value || !rows.length;
   if (value) {
-    el('log').hidden = true;
+    el('log').hidden = initial;
+    el('events').textContent = initial ? '' : 'Запрашиваем данные у локального сервера…';
     el('progress').removeAttribute('value');
     el('phase').textContent = rows.length ? 'Запрашиваем задачи. Пока показана предыдущая выборка.' : 'Запрашиваем задачи…';
     error('');
@@ -308,6 +321,10 @@ async function follow(job,params) {
   try {
     while (true) {
       const state = await json('/fetch-status/'+job+'?after='+offset+'&revision='+revision);
+      const events = el('events');
+      const followEnd = events.scrollHeight - events.clientHeight - events.scrollTop < 5;
+      events.textContent = [...state.logs, state.error || state.message].filter((line,i,all)=>line && line!==all[i-1]).join('\n');
+      if (followEnd) events.scrollTop = events.scrollHeight;
       if (state.status==='error') throw new Error(state.error);
       if (state.status==='done') {
         await snapshot();
@@ -325,11 +342,10 @@ async function follow(job,params) {
         total && n>=total ? 'Уточняем проекты' : 'Загружаем задачи')+' · '+count+
         (!offset && previous.length ? ' · Пока показана предыдущая выборка' : ' · Данные предварительные');
       if (total) { el('progress').max=total; el('progress').value=n; }
-      el('events').textContent = state.logs.join('\n');
-      el('log').hidden = !state.logs.length;
       await new Promise(resolve=>setTimeout(resolve,offset ? 550 : 280));
     }
   } catch(e) {
+    el('events').textContent += '\n'+e.message;
     busy(false);
     describe(last);
     for (const [id,values] of previousFilters) {
@@ -365,6 +381,7 @@ async function start(params) {
     issues = false;
     await follow(data.job_id,params);
   } catch(e) {
+    el('events').textContent += '\n'+e.message;
     busy(false);
     error(e.message);
   }
@@ -381,6 +398,6 @@ form.onsubmit = e => {
   toggleForm(false);
   start({mode:'dates',start_date,end_date,area});
 };
-busy(true);
+busy(true,true);
 snapshot().catch(e=>{ busy(false); error(e.message); });
 window.addEventListener('pageshow', event=>{ if (event.persisted && !loading) snapshot().catch(e=>error(e.message)); });

@@ -9,6 +9,7 @@ from uuid import uuid4
 from io import BytesIO, StringIO
 import csv
 import json
+import logging
 import sqlite3
 import pickle
 from flask import Response, send_file
@@ -834,4 +835,7 @@ def export_csv():
 
 
 if __name__ == '__main__':
+    # Console selection can block synchronous Windows access logs before HTTP headers.
+    if getattr(sys, 'frozen', False):
+        logging.getLogger('werkzeug').setLevel(logging.WARNING)
     app.run(host=APP_HOST, port=APP_PORT, debug=APP_DEBUG)
