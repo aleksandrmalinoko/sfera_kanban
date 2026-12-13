@@ -22,8 +22,10 @@
 #events { max-height:150px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere }
 #chips { flex-wrap:wrap; margin-top:-6px; gap:7px }
 #chips button:not(.link) { min-height:30px; border:none; padding:5px 10px; color:var(--accent); background:var(--tint); font-size:12px; border-radius:20px; white-space:normal; overflow-wrap:anywhere }
-#board { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:20px 15px; margin-top:22px; align-items:start }
-.lane { min-width:0; max-height:max(380px,100dvh - 365px); overflow:auto; scrollbar-width:thin; padding:3px; margin:-3px }
+#board { display:flex; overflow-x:auto; gap:15px; padding:3px 3px 12px; margin-top:22px; align-items:start }
+#board:empty { display:none }
+.lane.is-empty { flex:0 0 max-content; white-space:nowrap }
+.lane { flex:1 0 264px; min-width:0; max-height:max(380px,100dvh - 365px); overflow:auto; scrollbar-width:thin; padding:3px; margin:-3px }
 .lane h2 { position:sticky; top:-3px; z-index:1; background:var(--bg); padding-top:3px }
 .lane h2 { font-size:14px; font-weight:620; gap:8px; padding:0 4px 13px; border-bottom:3px solid var(--state); margin:0 3px 12px; letter-spacing:-.2px; overflow-wrap:anywhere }
 .lane h2 .icon { color:var(--state) }
@@ -42,7 +44,6 @@
 .due { margin-left:auto; color:var(--muted); white-space:nowrap }
 .task .meta b { border-left:1px solid var(--line); padding-left:7px; white-space:nowrap }
 .empty { padding:24px; text-align:center }
-#show-empty { color:var(--muted); margin-top:16px }
 #detail { overflow-wrap:anywhere }
 #detail .square { margin-left:auto }
 #task-info .pair { display:flex; flex-wrap:wrap; gap:6px 20px; justify-content:space-between; padding:10px 0; border-top:1px solid var(--line) }
@@ -55,10 +56,8 @@
   .avatar { width:21px; height:21px; font-size:9px }
   .task .row { font-size:12px; gap:6px }
 }
-@media(max-width:1190px) { :root:not(.closed) #board { grid-template-columns:repeat(2,minmax(0,1fr)) } }
-@media(max-width:985px) { #board { grid-template-columns:repeat(2,minmax(0,1fr)) } .crumb { display:none } }
+@media(max-width:985px) { .crumb { display:none } }
 @media(max-width:650px) {
-  #board,:root:not(.closed) #board { grid-template-columns:minmax(0,1fr) }
   #scope .icon:first-child,#scope-count { display:none }
   #scope { padding:6px; gap:4px }
   #theme { padding-inline:4px; max-width:90px }

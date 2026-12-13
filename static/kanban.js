@@ -11,7 +11,7 @@ const fmt = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:4});
 const plural = new Intl.PluralRules('ru');
 const filters = {};
 const labels = new Map();
-let rows = [], last = null, loading = false, issues = false, showEmpty = false;
+let rows = [], last = null, loading = false, issues = false;
 let currentTask = null;
 const limits = new Map();
 const chunk = 24;
@@ -100,7 +100,6 @@ function chips() {
 }
 el('search').oninput = changed;
 el('issues').onclick = () => { issues = !issues; changed(); };
-el('show-empty').onclick = () => { showEmpty = !showEmpty; paint(); };
 
 function person(name) {
   const words = name.split(/\s+/).filter(Boolean);
@@ -134,8 +133,9 @@ function card(x) {
 }
 function lane(status,list) {
   const [symbol,color] = states.get(status) || ['Circle','#8894aa'];
-  const heading = node('h2','row',icon(symbol),status,node('small','',list.length),node('span','',fmt.format(sum(list))+' ч'));
-  const column = node('section','lane',heading);
+  const heading = node('h2','row',icon(symbol),status,node('small','',list.length));
+  if (list.length) heading.append(node('span','',fmt.format(sum(list))+' ч'));
+  const column = node('section',list.length ? 'lane' : 'lane is-empty',heading);
   column.dataset.status = status;
   column.style.setProperty('--state',color);
   // Bound initial DOM size even for boards with thousands of tasks.
@@ -148,7 +148,6 @@ function lane(status,list) {
     next.scrollTop = top;
     next.querySelectorAll('.task')[limit]?.focus({preventScroll:true});
   },'Ещё '+Math.min(chunk,list.length-limit)+' из '+(list.length-limit)));
-  if (!list.length) column.append(node('p','','Нет задач'));
   return column;
 }
 function paint() {
@@ -171,16 +170,11 @@ function paint() {
     if (!groups.has(x.status)) groups.set(x.status,[]);
     groups.get(x.status).push(x);
   }
-  const empty = [...groups.values()].filter(g=>!g.length).length;
-  const columns = [];
-  if (n) for (const [status,list] of groups) if (list.length || showEmpty) columns.push(lane(status,list));
+  const columns = n ? Array.from(groups, ([status,list]) => lane(status,list)) : [];
   const board = el('board');
   const offsets = new Map([...board.children].map(c=>[c.dataset.status,c.scrollTop]));
   board.replaceChildren(...columns);
   for (const column of columns) column.scrollTop = offsets.get(column.dataset.status) || 0;
-  el('show-empty').hidden = !empty || !n;
-  el('show-empty').replaceChildren(icon(showEmpty?'EyeOff':'Eye',16),
-    (showEmpty?'Скрыть':'Показать')+' пустые статусы ('+empty+')');
   el('empty').hidden = !!n;
   el('empty').textContent = loading ? (rows.length ? 'Пока нет совпадений. Загрузка продолжается.' : 'Получаем первые задачи…')
     : rows.length ? 'Нет задач по выбранным условиям.' : last ? 'За этот период задач нет.' : 'Выберите команды и период в шапке.';
